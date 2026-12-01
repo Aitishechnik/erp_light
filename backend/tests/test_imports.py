@@ -219,6 +219,30 @@ def test_missing_unit_is_filled_with_piece(client: TestClient, login) -> None:
     assert product["unit"] == "шт"
 
 
+def test_warehouse_goods_and_semi_finished_kinds(client: TestClient, login) -> None:
+    """«Товары на складах» (41.01) — готовая продукция, «Полуфабрикат» (21) — сырьё."""
+    login("purchase")
+    content = xlsx(
+        NOMENCLATURE_HEADER,
+        (
+            "ТОВ1",
+            "Оливки",
+            "Оливки зелёные Delight Season, 400 гр.",
+            "шт",
+            "Товары на складах (41.01)",
+        ),
+        ("ТОВ2", "Арахис", "Арахис жареный (сплит), вес", "кг", "Полуфабрикат (21)"),
+    )
+    body = upload(client, "nomenclature", "Номенклатура.xlsx", content).json()
+    assert body["rows_created"] == 2
+    assert body["rows_failed"] == 0
+
+    finished = client.get("/api/v1/products", params={"kind": "finished"}).json()
+    assert [row["code"] for row in finished] == ["ТОВ1"]
+    raw = client.get("/api/v1/products", params={"kind": "raw"}).json()
+    assert [row["code"] for row in raw] == ["ТОВ2"]
+
+
 def test_unknown_kind_value_is_reported(client: TestClient, login) -> None:
     login("purchase")
     content = xlsx(
