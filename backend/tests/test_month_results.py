@@ -14,6 +14,7 @@ from app.models.auth import User
 from app.models.counterparties import Counterparty
 from app.models.domain import Product
 from app.models.planning import SalesPlan, SalesPlanItem
+from app.services.plan_freeze import editable_months
 from tests.helpers import fill_month_reasons
 
 XLSX_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
@@ -844,15 +845,28 @@ def _manager_plan(db: Session, login_name: str = "sales", year: int = 2026) -> S
     )
 
 
+def _transfer_month() -> int:
+    """Месяц 2026 года, в который сейчас можно переносить: первый незамороженный.
+
+    Раньше здесь стоял ноябрь, и тесты начинали падать 1 декабря: прошедшие
+    месяцы плана заморожены.
+    """
+    months = editable_months(2026)
+    assert months, "в 2026 не осталось месяцев для переноса"
+    return months[0]
+
+
 def _ready_to_transfer(
     client: TestClient,
     db_session: Session,
     catalog: dict[str, Any],
     *,
-    target_month: int = 11,
+    target_month: int | None = None,
     decision: str = "transfer_sales",
 ) -> dict[str, Any]:
     """Месяц с недобором, решением и закрытием — можно просить черновики."""
+    if target_month is None:
+        target_month = _transfer_month()
     _deviation_month(client, db_session, catalog)
     fill_month_reasons(client, 2026, 10)
     client.put(
@@ -876,7 +890,8 @@ def test_transfer_draft_creates_correction(
     client: TestClient, login, catalog: dict[str, Any], db_session: Session
 ) -> None:
     login("commercial")
-    body = _ready_to_transfer(client, db_session, catalog)
+    target_month = _transfer_month()
+    body = _ready_to_transfer(client, db_session, catalog, target_month=target_month)
     assert body["skipped"] == []
     assert len(body["created"]) == 1
     created = body["created"][0]
@@ -904,7 +919,7 @@ def test_transfer_draft_creates_correction(
         .scalars()
         .all()
     )
-    assert [(item.month, str(item.quantity)) for item in items] == [(11, "20.000")]
+    assert [(item.month, str(item.quantity)) for item in items] == [(target_month, "20.000")]
 
     # Утверждает человек: отправляем и утверждаем как КД.
     sent = client.post(f"/api/v1/sales-plan-corrections/{correction.id}/submit")
@@ -913,8 +928,8 @@ def test_transfer_draft_creates_correction(
     assert approved.status_code == 200, approved.text
 
     plan = _manager_plan(db_session)
-    november = [item for item in plan.items if item.month == 11]
-    assert [(str(item.quantity), item.notes) for item in november] == [
+    target_items = [item for item in plan.items if item.month == target_month]
+    assert [(str(item.quantity), item.notes) for item in target_items] == [
         ("20.000", "перенос недобора из итогов месяца")
     ]
 
@@ -954,7 +969,11 @@ def test_transfer_draft_skips_manager_with_open_correction(
 
     client.put(
         "/api/v1/month-results/2026/10/decision",
-        json={"decision": "transfer_sales", "target_year": 2026, "target_month": 11},
+        json={
+            "decision": "transfer_sales",
+            "target_year": 2026,
+            "target_month": _transfer_month(),
+        },
     )
     client.post("/api/v1/month-results/2026/10/close")
     draft = client.post("/api/v1/month-results/2026/10/transfer-draft")
