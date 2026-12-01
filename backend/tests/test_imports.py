@@ -141,19 +141,40 @@ def test_nomenclature_split_into_kinds_by_column(client: TestClient, login) -> N
     assert result.status_code == 200, result.text
     body = result.json()
     assert body["rows_total"] == 4
-    assert body["rows_created"] == 3
-    assert body["rows_skipped"] == 1
+    # ТОВ2 без полного наименования пропущен, ТОВ1 второй раз — дубль.
+    assert body["rows_created"] == 2
+    assert body["rows_skipped"] == 2
     assert body["rows_failed"] == 0
 
     finished = client.get("/api/v1/products", params={"kind": "finished"}).json()
     assert [row["name"] for row in finished] == ["PAMU Арахис в кокосовой глазури 1кг"]
-    raw = client.get("/api/v1/products", params={"kind": "raw"}).json()
-    # Полного наименования нет — имя взяли из обычного, строку не пропустили.
-    assert raw[0]["name"] == "Антрацин 33"
-    assert raw[0]["unit"] == "кг"
+    assert client.get("/api/v1/products", params={"kind": "raw"}).json() == []
     material = client.get("/api/v1/products", params={"kind": "material"}).json()
     assert material[0]["name"] == "Гофрокороб 250*160*100"
-    assert all(row["source"] == "1c" for row in finished + raw + material)
+    assert all(row["source"] == "1c" for row in finished + material)
+
+
+def test_rows_without_full_name_are_skipped(client: TestClient, login) -> None:
+    """В справочник попадают только строки с непустым «Полным наименованием»."""
+    login("purchase")
+    first = xlsx(NOMENCLATURE_HEADER, ("ТОВ1", "Старое", "Полное имя", "кг", "Сырье (10.01)"))
+    assert upload(client, "nomenclature", "Номенклатура.xlsx", first).json()["rows_created"] == 1
+
+    second = xlsx(
+        NOMENCLATURE_HEADER,
+        ("ТОВ1", "Новое короткое", "", "кг", "Сырье (10.01)"),
+        ("ТОВ2", "Только короткое", "", "шт", "Сырье (10.01)"),
+    )
+    body = upload(client, "nomenclature", "Номенклатура.xlsx", second).json()
+    assert body["rows_skipped"] == 2
+    assert body["rows_created"] == 0
+    assert body["rows_updated"] == 0
+    assert "без «Полное наименование»" in body["message"]
+
+    # Существующая карточка не удалена и не переименована, новой позиции нет.
+    products = client.get("/api/v1/products").json()
+    assert [row["code"] for row in products] == ["ТОВ1"]
+    assert products[0]["name"] == "Полное имя"
 
 
 def test_repeat_load_updates_changed_fields(client: TestClient, login) -> None:
@@ -188,7 +209,9 @@ def test_repeat_load_updates_changed_fields(client: TestClient, login) -> None:
 
 def test_missing_unit_is_filled_with_piece(client: TestClient, login) -> None:
     login("purchase")
-    content = xlsx(NOMENCLATURE_HEADER, ("ТОВ9", "Финики", "", "", "Готовая продукция (43)"))
+    content = xlsx(
+        NOMENCLATURE_HEADER, ("ТОВ9", "Финики", "Финики сушёные", "", "Готовая продукция (43)")
+    )
     body = upload(client, "nomenclature", "Номенклатура.xlsx", content).json()
     assert body["rows_created"] == 1
     assert "не заполнена единица" in body["message"]
@@ -264,7 +287,9 @@ def test_broken_rows_are_reported(client: TestClient, login) -> None:
     )
     result = upload(client, "nomenclature", "Номенклатура.xlsx", content)
     body = result.json()
-    assert body["rows_failed"] == 2
+    # Пустое полное наименование — строка пропускается, пустой код — ошибка.
+    assert body["rows_failed"] == 1
+    assert body["rows_skipped"] == 1
     assert body["rows_created"] == 1
     assert body["status"] == "partial"
     assert "пустой код" in body["message"]

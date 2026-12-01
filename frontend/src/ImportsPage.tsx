@@ -125,7 +125,7 @@ export function ImportsPage({ user }: { user?: SessionUser }) {
                 {result ? (
                   <p className="import-result" data-testid={`import-result-${kind.kind}`}>
                     Создано: <strong>{result.rows_created}</strong>, обновлено:{' '}
-                    <strong>{result.rows_updated}</strong>, пропущено дублей:{' '}
+                    <strong>{result.rows_updated}</strong>, пропущено:{' '}
                     <strong>{result.rows_skipped}</strong>, ошибок:{' '}
                     <strong>{result.rows_failed}</strong> (
                     {STATUS_TITLES[result.status] ?? result.status})
@@ -153,7 +153,7 @@ export function ImportsPage({ user }: { user?: SessionUser }) {
               Обновлено
             </th>
             <th scope="col" className="num">
-              Дублей
+              Пропущено
             </th>
             <th scope="col" className="num">
               Ошибок

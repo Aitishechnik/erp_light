@@ -473,6 +473,6 @@ describe('ImportsPage', () => {
     await waitFor(() => {
       expect(screen.getByTestId('import-result-customers')).toHaveTextContent('Создано: 775')
     })
-    expect(screen.getByTestId('import-result-customers')).toHaveTextContent('пропущено дублей: 10')
+    expect(screen.getByTestId('import-result-customers')).toHaveTextContent('пропущено: 10')
   })
 })

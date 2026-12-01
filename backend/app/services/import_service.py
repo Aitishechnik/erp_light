@@ -21,8 +21,9 @@
 
 Номенклатура — один файл на сырьё, материалы и готовую продукцию: вид берётся
 из колонки «Вид номенклатуры» (сырьё, готовая продукция, тарные материалы —
-это материалы), а не из имени файла. Строки без «Полного наименования» тоже
-загружаются — имя берётся из колонки «Наименование».
+это материалы), а не из имени файла. Строки без «Полного наименования» не
+загружаются — пропускаются с пометкой в журнале; в справочник попадают только
+позиции с непустым полным наименованием.
 
 Два последних типа — не справочники: «Импортные поступления» создают черновики
 партий (`receipt_import_service`), «Позиции партии» наполняют уже заведённый
@@ -98,10 +99,8 @@ class ImportKind:
     product_kind: str | None = None
     # Колонка с видом номенклатуры в терминах 1С (сырьё, готовая продукция, тара).
     kind_column: str | None = None
-    # Откуда брать название. Полное наименование точнее, поэтому оно главное.
+    # Колонка с названием позиции. Без неё строка не загружается.
     name_column: str = "Наименование"
-    # Запасные колонки имени: первая непустая.
-    name_fallback: tuple[str, ...] = ()
     role_field: str | None = None
     roles: tuple[str, ...] = DIRECTORY_WRITE_ROLES
     note: str | None = None
@@ -145,18 +144,18 @@ KINDS: dict[str, ImportKind] = {
             "Базовая единица измерения",
             "Вид номенклатуры",
         ),
-        # Старое «Наименование» нужно там, где 1С не заполнила полное.
-        optional_columns=("Наименование",),
+        # Старое «Наименование» в файле не нужно: без полного наименования строка
+        # не загружается, а имя из обычной колонки больше не подставляется.
         name_column="Полное наименование",
-        name_fallback=("Наименование",),
         kind_column="Вид номенклатуры",
         full_catalog=True,
         note=(
             "Один файл на сырьё, материалы и готовую продукцию. Вид берётся из колонки "
             "«Вид номенклатуры»: сырьё, готовая продукция, тара и тарные материалы — это "
-            "материалы. Код 1С — ключ: повторная загрузка обновляет изменившиеся позиции, "
-            "а позиции, которых в файле нет, удаляет (кроме тех, на которые ссылаются "
-            "планы или партии)."
+            "материалы. В справочник попадают только строки с заполненным «Полным "
+            "наименованием» — остальные пропускаются. Код 1С — ключ: повторная загрузка "
+            "обновляет изменившиеся позиции, а позиции, которых в файле нет, удаляет "
+            "(кроме тех, на которые ссылаются планы или партии)."
         ),
     ),
     KIND_IMPORT_RECEIPTS: ImportKind(
@@ -341,8 +340,8 @@ def _import_products(db: Session, kind: ImportKind, rows: list[dict[str, str]]) 
 
     Существующая позиция сравнивается с файлом: изменившиеся наименование,
     единица и вид перезаписываются, а в журнал попадает, сколько позиций
-    изменилось. Строки без полного наименования не пропускаются — имя берётся
-    из запасной колонки.
+    изменилось. Строки без полного наименования пропускаются: в справочник
+    попадают только позиции с заполненным «Полным наименованием».
     """
     existing = {row.code: row for row in db.execute(select(Product)).scalars().all()}
     seen: set[str] = set()
@@ -351,15 +350,20 @@ def _import_products(db: Session, kind: ImportKind, rows: list[dict[str, str]]) 
     changed_codes: list[str] = []
     renamed = unit_changed = kind_changed = 0
     units_guessed = 0
+    no_full_name = 0
 
     for number, row in enumerate(rows, start=2):
         code = row["Код"]
         name = row.get(kind.name_column, "")
         if not name:
-            for column in kind.name_fallback:
-                name = row.get(column, "")
-                if name:
-                    break
+            no_full_name += 1
+            outcome.skipped += 1
+            outcome.problem(f"строка {number}: пустое «{kind.name_column}» — строка не загружена")
+            # Строка в файле есть: позицию с таким кодом не считаем отсутствующей
+            # и не удаляем.
+            if code:
+                seen.add(code)
+            continue
         unit = row["Базовая единица измерения"]
 
         product_kind = kind.product_kind
@@ -371,9 +375,9 @@ def _import_products(db: Session, kind: ImportKind, rows: list[dict[str, str]]) 
                 outcome.problem(f"строка {number}: неизвестный вид номенклатуры «{kind_value}»")
                 continue
 
-        if not code or not name:
+        if not code:
             outcome.failed += 1
-            outcome.problem(f"строка {number}: пустой код или наименование")
+            outcome.problem(f"строка {number}: пустой код")
             continue
         if len(code) > 64 or len(name) > 255 or len(unit) > 16:
             outcome.failed += 1
@@ -430,6 +434,10 @@ def _import_products(db: Session, kind: ImportKind, rows: list[dict[str, str]]) 
     if units_guessed:
         outcome.notes.append(
             f"У {units_guessed} новых позиций не заполнена единица — записано «шт»."
+        )
+    if no_full_name:
+        outcome.notes.append(
+            f"Пропущено {no_full_name} строк без «{kind.name_column}» — в справочник не попали."
         )
 
     if kind.full_catalog:

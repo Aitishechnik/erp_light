@@ -519,7 +519,7 @@ test('файл выгрузки загружается на странице «�
   await page.getByTestId('import-card-customers').getByRole('button', { name: 'Загрузить' }).click()
 
   await expect(page.getByTestId('import-result-customers')).toContainText('Создано: 775')
-  await expect(page.getByTestId('import-result-customers')).toContainText('пропущено дублей: 10')
+  await expect(page.getByTestId('import-result-customers')).toContainText('пропущено: 10')
 })
 
 test('менеджер заполняет план продаж по клиенту и отправляет его на проверку', async ({ page }) => {
