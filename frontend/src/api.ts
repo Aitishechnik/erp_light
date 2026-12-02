@@ -564,6 +564,8 @@ export type Counterparty = {
   is_import_supplier: boolean
   source: string
   is_active: boolean
+  /** Заглушка будущих периодов: карточки ещё нет в 1С. */
+  is_future?: boolean
   /** Закреплённый менеджер; в старых моках поля нет — считаем «не закреплён». */
   manager_id?: string | null
   manager_name?: string | null
@@ -858,6 +860,11 @@ export function counterpartyRoles(row: {
   return roles
 }
 
+/** Подпись контрагента в списках выбора: заглушка помечена «будущий». */
+export function counterpartyLabel(row: { name: string; is_future?: boolean }): string {
+  return row.is_future ? `${row.name} · будущий` : row.name
+}
+
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
   const isFormData = init?.body instanceof FormData
   const response = await fetch(url, {
@@ -1057,13 +1064,94 @@ export function bindFutureProduct(
   })
 }
 
+/** Контрагент будущего периода: название и роли, карточки в 1С ещё нет. */
+export type FutureCounterparty = {
+  id: string
+  name: string
+  is_customer: boolean
+  is_local_supplier: boolean
+  is_import_supplier: boolean
+  created_at: string
+  plans_count: number
+  rows_count: number
+  other_documents: number
+  years: number[]
+  delete_allowed: boolean
+}
+
+export type FutureCounterpartyRoles = {
+  is_customer?: boolean
+  is_local_supplier?: boolean
+  is_import_supplier?: boolean
+}
+
+export type FutureCounterpartyBindResult = {
+  counterparty_id: string
+  counterparty_name: string
+  /** Роли, которых не было у цели и которые добавились при привязке. */
+  roles_added: string[]
+  plan_rows: number
+  plans: number
+  other_rows: number
+  years: number[]
+}
+
+/** Подписи ролей для результата привязки: ключи те же, что у фильтра справочника. */
+export const FUTURE_COUNTERPARTY_ROLE_TITLES: Record<string, string> = {
+  customer: 'покупатель',
+  local_supplier: 'местный поставщик',
+  import_supplier: 'импортный поставщик',
+}
+
+export function fetchFutureCounterparties(): Promise<FutureCounterparty[]> {
+  return request<FutureCounterparty[]>('/api/v1/future-counterparties')
+}
+
+export function createFutureCounterparty(
+  payload: { name: string } & FutureCounterpartyRoles,
+): Promise<Counterparty> {
+  return request<Counterparty>('/api/v1/future-counterparties', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  })
+}
+
+export function updateFutureCounterparty(
+  counterpartyId: string,
+  payload: { name?: string } & FutureCounterpartyRoles,
+): Promise<Counterparty> {
+  return request<Counterparty>(`/api/v1/future-counterparties/${counterpartyId}`, {
+    method: 'PATCH',
+    body: JSON.stringify(payload),
+  })
+}
+
+export function deleteFutureCounterparty(counterpartyId: string): Promise<void> {
+  return request<void>(`/api/v1/future-counterparties/${counterpartyId}`, { method: 'DELETE' })
+}
+
+export function bindFutureCounterparty(
+  counterpartyId: string,
+  targetCounterpartyId: string,
+): Promise<FutureCounterpartyBindResult> {
+  return request<FutureCounterpartyBindResult>(
+    `/api/v1/future-counterparties/${counterpartyId}/bind`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ counterparty_id: targetCounterpartyId }),
+    },
+  )
+}
+
 export function fetchCounterparties(options?: {
   role?: CounterpartyRole
   includeInactive?: boolean
+  includeFuture?: boolean
 }): Promise<Counterparty[]> {
   const params = new URLSearchParams()
   if (options?.role) params.set('role', options.role)
   if (options?.includeInactive) params.set('include_inactive', 'true')
+  if (options?.includeFuture) params.set('include_future', 'true')
   const query = params.toString()
   return request<Counterparty[]>(`/api/v1/counterparties${query ? `?${query}` : ''}`)
 }

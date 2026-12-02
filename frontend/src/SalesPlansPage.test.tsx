@@ -275,7 +275,8 @@ describe('SalesPlansPage', () => {
     ).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Сохранить' })).not.toBeInTheDocument()
     await screen.findByTestId('plan-table')
-    expect(screen.getByLabelText('SKU-1 Декабрь')).toBeDisabled()
+    // Строки появляются после загрузки справочников: ждём саму ячейку, а не таблицу.
+    expect(await screen.findByLabelText('SKU-1 Декабрь')).toBeDisabled()
   })
 
   it('сохраняет строки с клиентом, товаром и количеством', async () => {

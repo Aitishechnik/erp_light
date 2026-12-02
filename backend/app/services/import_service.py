@@ -487,6 +487,7 @@ def _import_counterparties(db: Session, kind: ImportKind, rows: list[dict[str, s
     existing = {row.name_key: row for row in db.execute(select(Counterparty)).scalars().all()}
     seen: set[str] = set()
     outcome = Outcome()
+    recognized = 0
 
     for number, row in enumerate(rows, start=2):
         name = row["Наименование"]
@@ -515,9 +516,17 @@ def _import_counterparties(db: Session, kind: ImportKind, rows: list[dict[str, s
         else:
             counterparty.name = name
             setattr(counterparty, kind.role_field, True)
-            if counterparty.source != "manual":
+            if counterparty.is_future:
+                # 1С подтвердила контрагента: заглушка становится обычной
+                # карточкой, планы и документы остаются на месте.
+                counterparty.is_future = False
+                counterparty.source = "1c"
+                recognized += 1
+            elif counterparty.source != "manual":
                 counterparty.source = "1c"
             outcome.updated += 1
+    if recognized:
+        outcome.notes.append(f"Будущих контрагентов стали реальными: {recognized}")
     return outcome
 
 

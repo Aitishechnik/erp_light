@@ -78,6 +78,12 @@ def _resolve_supplier(
     key = name_key(text)
     found = exact.get(key) or short.get(supplier_key(text))
     if found is not None:
+        if found.is_future:
+            # Поступление из 1С подтверждает поставщика: заглушка становится
+            # реальной карточкой, ссылка на неё в партии остаётся.
+            found.is_future = False
+            found.source = "1c"
+            found.is_import_supplier = True
         return found, False
 
     created = Counterparty(

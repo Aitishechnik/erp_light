@@ -47,13 +47,25 @@ class DirectoryError(Exception):
 
 
 def list_counterparties(
-    db: Session, *, role_field: str | None = None, include_inactive: bool = False
+    db: Session,
+    *,
+    role_field: str | None = None,
+    include_inactive: bool = False,
+    include_future: bool = False,
 ) -> list[Counterparty]:
+    """Справочник контрагентов. Заглушки по умолчанию не видны.
+
+    У контрагентов будущих периодов свой список и своё право привязки;
+    планирование запрашивает их явно (``include_future``), чтобы клиент или
+    поставщик выбирался наравне с реальным.
+    """
     statement = select(Counterparty).order_by(Counterparty.name)
     if role_field is not None:
         statement = statement.where(getattr(Counterparty, role_field).is_(True))
     if not include_inactive:
         statement = statement.where(Counterparty.is_active.is_(True))
+    if not include_future:
+        statement = statement.where(Counterparty.is_future.is_(False))
     return list(db.execute(statement).scalars().all())
 
 
@@ -111,6 +123,11 @@ def update_counterparty(
     db: Session, counterparty_id: uuid.UUID, payload: CounterpartyUpdate
 ) -> Counterparty:
     counterparty = get_counterparty(db, counterparty_id)
+    if counterparty.is_future:
+        raise DirectoryError(
+            "Будущий контрагент правится в разделе «Контрагенты будущих периодов»",
+            status_code=409,
+        )
     data = payload.model_dump(exclude_unset=True)
     if "manager_id" in data:
         _check_manager(db, data["manager_id"])

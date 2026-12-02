@@ -60,10 +60,15 @@ def list_counterparties(
         default=None, description="customer | local_supplier | import_supplier"
     ),
     include_inactive: bool = Query(default=False, description="Показать и отключённых"),
+    include_future: bool = Query(
+        default=False, description="Показать и контрагентов будущих периодов"
+    ),
 ) -> list[CounterpartyOut]:
     """Контрагенты: покупатели, локальные и импортные поставщики.
 
     Список отдаётся целиком: фильтры и сортировка — на стороне таблицы.
+    Заглушки будущих периодов по умолчанию скрыты: у них свой раздел, а
+    планирование запрашивает их явно (``include_future``).
     """
     if role is not None and role not in ROLE_FIELDS:
         raise HTTPException(
@@ -71,7 +76,10 @@ def list_counterparties(
             detail="Роль контрагента: customer, local_supplier или import_supplier",
         )
     rows = service.list_counterparties(
-        db, role_field=ROLE_FIELDS.get(role) if role else None, include_inactive=include_inactive
+        db,
+        role_field=ROLE_FIELDS.get(role) if role else None,
+        include_inactive=include_inactive,
+        include_future=include_future,
     )
     return [_out(row) for row in rows]
 

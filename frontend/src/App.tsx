@@ -4,6 +4,7 @@ import { AnnualSalesPlanPage } from './AnnualSalesPlanPage'
 import { logout as apiLogout, can, fetchMe, isAdmin, type SessionUser } from './api'
 import { CounterpartiesPage } from './CounterpartiesPage'
 import { CountriesPage } from './CountriesPage'
+import { FutureCounterpartiesPage } from './FutureCounterpartiesPage'
 import { FutureProductsPage } from './FutureProductsPage'
 import { ImportsPage } from './ImportsPage'
 import {
@@ -48,6 +49,7 @@ type SectionId =
   | 'nomenclature'
   | 'future'
   | 'counterparties'
+  | 'future-counterparties'
   | 'currencies'
   | 'countries'
   | 'stock'
@@ -141,6 +143,12 @@ const GROUPS: Group[] = [
         ready: true,
         perm: { block: 'directories', action: 'view' },
       },
+      {
+        id: 'future-counterparties',
+        title: 'Контрагенты будущих периодов',
+        ready: true,
+        perm: { block: 'directories', action: 'view' },
+      },
       { id: 'currencies', title: 'Валюты', ready: false },
       {
         id: 'countries',
@@ -225,6 +233,7 @@ const SECTION_TO_PATH: Record<string, string> = {
   nomenclature: 'nomenclature',
   future: 'future-products',
   counterparties: 'counterparties',
+  'future-counterparties': 'future-counterparties',
   countries: 'countries',
   imports: 'imports',
   messages: 'messages',
@@ -500,6 +509,9 @@ export function App() {
           {current.id === 'future' && current.ready ? <FutureProductsPage user={user} /> : null}
           {current.id === 'counterparties' && current.ready ? (
             <CounterpartiesPage user={user} focusId={focus[0]} />
+          ) : null}
+          {current.id === 'future-counterparties' && current.ready ? (
+            <FutureCounterpartiesPage user={user} />
           ) : null}
           {current.id === 'countries' && current.ready ? (
             <CountriesPage user={user} focusId={focus[0]} />

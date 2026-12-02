@@ -4,6 +4,7 @@ import {
   type Counterparty,
   can,
   canManageAll,
+  counterpartyLabel,
   createFutureProduct,
   createSalesPlan,
   createSalesPlanCorrection,
@@ -372,6 +373,11 @@ export function SalesPlansPage({ user, focus }: { user: SessionUser; focus?: str
   const mayCreateFuture = mayManage || can(user, 'directories', 'edit')
 
   const clientName = (id: string): string => clients.find((row) => row.id === id)?.name ?? 'Клиент'
+  /** Подпись в плане: клиента будущего периода помечаем, как и позицию. */
+  const clientLabel = (id: string): string => {
+    const row = clients.find((candidate) => candidate.id === id)
+    return row ? counterpartyLabel(row) : 'Клиент'
+  }
   const activeClients = clients.filter((row) => row.is_active)
 
   const reload = useCallback(async () => {
@@ -391,7 +397,7 @@ export function SalesPlansPage({ user, focus }: { user: SessionUser; focus?: str
     fetchPlanningProducts({ includeFuture: true })
       .then((rows) => setProducts(rows.filter((product) => product.is_active)))
       .catch(() => setProducts([]))
-    fetchCounterparties({ role: 'customer', includeInactive: true })
+    fetchCounterparties({ role: 'customer', includeInactive: true, includeFuture: true })
       .then(setClients)
       .catch(() => setClients([]))
     if (mayManage) {
@@ -1130,7 +1136,7 @@ export function SalesPlansPage({ user, focus }: { user: SessionUser; focus?: str
                               className={id === correctionClientId ? 'chip active' : 'chip'}
                               onClick={() => setCorrectionClientId(id)}
                             >
-                              {clientName(id)}
+                              {clientLabel(id)}
                             </button>
                           ))
                         )}
@@ -1148,7 +1154,7 @@ export function SalesPlansPage({ user, focus }: { user: SessionUser; focus?: str
                                 !correctionClients.includes(row.id) ||
                                 row.id === correctionClientToAdd,
                             )
-                            .map((row) => ({ value: row.id, label: row.name }))}
+                            .map((row) => ({ value: row.id, label: counterpartyLabel(row) }))}
                         />
                         <button
                           type="button"
@@ -1198,7 +1204,7 @@ export function SalesPlansPage({ user, focus }: { user: SessionUser; focus?: str
                         <span className="sep" />
                         <span className="hint" data-testid="correction-current-client">
                           {correctionClientId
-                            ? `Строки клиента: ${clientName(correctionClientId)}`
+                            ? `Строки клиента: ${clientLabel(correctionClientId)}`
                             : 'клиент не выбран'}
                         </span>
                         <span className="hint" data-testid="correction-changed-count">
@@ -1409,7 +1415,7 @@ export function SalesPlansPage({ user, focus }: { user: SessionUser; focus?: str
                       className={id === clientId ? 'chip active' : 'chip'}
                       onClick={() => setClientId(id)}
                     >
-                      {clientName(id)}
+                      {clientLabel(id)}
                     </button>
                   ))
                 )}
@@ -1423,7 +1429,7 @@ export function SalesPlansPage({ user, focus }: { user: SessionUser; focus?: str
                   emptyText="Клиент не найден"
                   options={activeClients
                     .filter((row) => !planClients.includes(row.id) || row.id === clientToAdd)
-                    .map((row) => ({ value: row.id, label: row.name }))}
+                    .map((row) => ({ value: row.id, label: counterpartyLabel(row) }))}
                 />
                 <button type="button" disabled={!clientToAdd || !canEdit} onClick={addClientToPlan}>
                   Добавить
@@ -1462,7 +1468,7 @@ export function SalesPlansPage({ user, focus }: { user: SessionUser; focus?: str
                 ) : null}
                 <span className="sep" />
                 <span className="hint" data-testid="current-client">
-                  {clientId ? `Строки клиента: ${clientName(clientId)}` : 'клиент не выбран'}
+                  {clientId ? `Строки клиента: ${clientLabel(clientId)}` : 'клиент не выбран'}
                 </span>
               </div>
 

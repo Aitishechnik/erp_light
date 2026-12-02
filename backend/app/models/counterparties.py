@@ -10,7 +10,7 @@ from __future__ import annotations
 import uuid
 from datetime import datetime
 
-from sqlalchemy import DateTime, ForeignKey, String, Text, Uuid, func
+from sqlalchemy import Boolean, DateTime, ForeignKey, String, Text, Uuid, false, func
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db import Base
@@ -37,6 +37,11 @@ class Counterparty(Base):
     is_import_supplier: Mapped[bool] = mapped_column(nullable=False, default=False, index=True)
     source: Mapped[str] = mapped_column(String(16), nullable=False, default="manual")
     is_active: Mapped[bool] = mapped_column(nullable=False, default=True, index=True)
+    # Заглушка планирования: контрагента ещё нет в 1С. После привязки к реальной
+    # карточке заглушка удаляется, а ссылки на неё переезжают на реальную.
+    is_future: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=false(), index=True
+    )
     # Закрепление клиента за менеджером: по нему считается KPI в итогах месяца.
     manager_id: Mapped[uuid.UUID | None] = mapped_column(
         Uuid,

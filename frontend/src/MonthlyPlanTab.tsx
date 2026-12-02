@@ -3,6 +3,7 @@ import {
   ApiError,
   approveMonthlyPlan,
   type Counterparty,
+  counterpartyLabel,
   errorMessage,
   fetchCounterparties,
   fetchManagers,
@@ -112,7 +113,7 @@ export function MonthlyPlanTab({
   }, [year])
 
   useEffect(() => {
-    fetchCounterparties({ role: 'customer', includeInactive: false })
+    fetchCounterparties({ role: 'customer', includeInactive: false, includeFuture: true })
       .then(setClients)
       .catch(() => setClients([]))
     fetchPlanningProducts({ includeFuture: true })
@@ -169,6 +170,11 @@ export function MonthlyPlanTab({
     clients.find((row) => row.id === id)?.name ??
     plan?.items.find((item) => item.client_id === id)?.client_name ??
     'Клиент'
+  /** Подпись в таблице: клиента будущего периода помечаем, как и позицию. */
+  const clientLabel = (id: string): string => {
+    const row = clients.find((candidate) => candidate.id === id)
+    return row ? counterpartyLabel(row) : clientName(id)
+  }
   const productName = (id: string): string =>
     products.find((row) => row.id === id)?.name ??
     plan?.items.find((item) => item.product_id === id)?.product_name ??
@@ -418,7 +424,7 @@ export function MonthlyPlanTab({
                   return (
                     <FragmentGroup
                       key={clientId}
-                      clientName={clientName(clientId)}
+                      clientName={clientLabel(clientId)}
                       count={keys.length}
                       annual={groupAnnual}
                       monthly={groupMonthly}
@@ -467,7 +473,7 @@ export function MonthlyPlanTab({
                 onChange={setAddClient}
                 placeholder="Начните вводить клиента"
                 emptyText="Клиент не найден"
-                options={clients.map((row) => ({ value: row.id, label: row.name }))}
+                options={clients.map((row) => ({ value: row.id, label: counterpartyLabel(row) }))}
               />
               <SearchSelect
                 label="Товар новой позиции"

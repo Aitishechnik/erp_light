@@ -6,6 +6,7 @@ import {
   type Counterparty,
   can,
   cancelCustoms,
+  counterpartyLabel,
   deleteBatch,
   type ExpenseCurrency,
   errorMessage,
@@ -691,8 +692,8 @@ export function ReceiptsPage({ user, focus }: { user?: SessionUser; focus?: stri
 
   useEffect(() => {
     Promise.all([
-      fetchCounterparties({ role: 'local_supplier' }),
-      fetchCounterparties({ role: 'import_supplier' }),
+      fetchCounterparties({ role: 'local_supplier', includeFuture: true }),
+      fetchCounterparties({ role: 'import_supplier', includeFuture: true }),
     ])
       .then(([local, imported]) => {
         const merged = new Map<string, Counterparty>()
@@ -1584,7 +1585,7 @@ export function ReceiptsPage({ user, focus }: { user?: SessionUser; focus?: stri
                       <option value="">— не выбран —</option>
                       {suppliers.map((row) => (
                         <option key={row.id} value={row.id}>
-                          {row.name}
+                          {counterpartyLabel(row)}
                         </option>
                       ))}
                       <option value="__manual__">— ввести вручную —</option>

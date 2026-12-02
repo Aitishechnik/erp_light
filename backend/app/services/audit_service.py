@@ -93,6 +93,18 @@ CATALOG: dict[str, EventSpec] = {
     ),
     "counterparty.created": EventSpec("Заведён контрагент", "critical", "counterparty"),
     "counterparty.updated": EventSpec("Изменён контрагент", "critical", "counterparty"),
+    "future_counterparty.created": EventSpec(
+        "Заведён будущий контрагент", "critical", "counterparty"
+    ),
+    "future_counterparty.updated": EventSpec(
+        "Изменён будущий контрагент", "critical", "counterparty"
+    ),
+    "future_counterparty.deleted": EventSpec(
+        "Удалён будущий контрагент", "critical", "counterparty"
+    ),
+    "future_counterparty.bound": EventSpec(
+        "Будущий контрагент привязан к справочнику", "critical", "counterparty"
+    ),
     "country.updated": EventSpec("Изменена страна и срок доставки", "critical", "country"),
     "auth.login_failed": EventSpec("Неудачная попытка входа", "critical", "user"),
     "user.created": EventSpec("Заведён сотрудник", "critical", "user"),

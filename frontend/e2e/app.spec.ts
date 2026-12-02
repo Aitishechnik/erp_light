@@ -408,6 +408,53 @@ test('контрагент заводится в справочнике с пр�
   await expect(page.getByTestId('counterparties-count')).toHaveText('1')
 })
 
+test('будущий контрагент заводится в своём разделе по названию', async ({ page }) => {
+  let rows: Record<string, unknown>[] = []
+  await mockSession(page)
+  await page.route('**/api/v1/future-counterparties**', (route) => {
+    if (route.request().method() === 'POST') {
+      const body = route.request().postDataJSON() as {
+        name: string
+        is_customer: boolean
+        is_local_supplier: boolean
+        is_import_supplier: boolean
+      }
+      const row = {
+        id: 'future-1',
+        name: body.name,
+        is_customer: body.is_customer,
+        is_local_supplier: body.is_local_supplier,
+        is_import_supplier: body.is_import_supplier,
+        created_at: '2026-12-02T10:00:00Z',
+        plans_count: 0,
+        rows_count: 0,
+        other_documents: 0,
+        years: [],
+        delete_allowed: true,
+      }
+      rows = [row]
+      return route.fulfill({ status: 201, json: row })
+    }
+    return route.fulfill({ json: rows })
+  })
+
+  await page.goto('/')
+  await openSection(page, 'Справочники', 'Контрагенты будущих периодов')
+  await expect(
+    page.getByRole('heading', { level: 1, name: 'Контрагенты будущих периодов' }),
+  ).toBeVisible()
+  await expect(page.getByTestId('future-counterparties-table')).toContainText(
+    'Будущих контрагентов пока нет',
+  )
+
+  await page.getByLabel('Название будущего контрагента').fill('ТС Новая сеть')
+  await page.getByRole('button', { name: 'Добавить' }).click()
+
+  await expect(page.getByTestId('future-counterparties-table')).toContainText('ТС Новая сеть')
+  await expect(page.getByTestId('future-counterparties-table')).toContainText('Покупатель')
+  await expect(page.getByTestId('future-counterparties-count')).toHaveText('1')
+})
+
 test('закупщик видит на «Загрузке данных» только импортные поступления', async ({ page }) => {
   await mockSession(page, IMPORTER)
   await page.route('**/api/v1/imports/kinds', (route) =>
