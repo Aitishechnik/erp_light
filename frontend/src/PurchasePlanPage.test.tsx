@@ -218,9 +218,7 @@ describe('PurchasePlanPage', () => {
     // Приход 10 кг из 30 виден по покрытию: январь закрыт.
     // График по умолчанию — одна строка «ближайший заказ», январь уже перекрыт приходом.
     const table = screen.getByTestId('purchase-table')
-    expect(table).toHaveTextContent(
-      'Ближайший заказ: к 01.11.2025 — 20 кг (потребность — февраль 2026)',
-    )
+    expect(table).toHaveTextContent('Заказать 20 кг — срок 01.11.2025 прошёл')
 
     // Кнопка у позиции одна: раскрывает таблицу месяцев с заказом и фактом.
     expect(screen.getAllByRole('button', { name: 'Показать таблицей' })).toHaveLength(1)
@@ -293,13 +291,14 @@ describe('PurchasePlanPage', () => {
 
     // Итог позиции 300 × 1,5 = 450 кг. Количество не вводят руками.
     expect(await screen.findByTestId('quantity-item-1')).toHaveTextContent('450')
-    expect(screen.getByTestId('need-item-1')).toHaveTextContent('потребность 450')
-    // План закупки равен потребности, поэтому «запас 0» не показываем.
-    expect(screen.getByTestId('need-item-1')).not.toHaveTextContent('дефицит')
-    expect(screen.getByTestId('need-item-1')).not.toHaveTextContent('запас')
     expect(screen.queryByLabelText('Количество FIN-1 1')).not.toBeInTheDocument()
     // Сумма — цена × расчётное количество: 500 × 450.
     expect(screen.getByTestId('purchase-plan-card')).toHaveTextContent(/225\s*000,00/)
+    // Детали — в раскрытии: потребность, покрытие и что докупить.
+    await user.click(screen.getByRole('button', { name: 'Показать таблицей' }))
+    expect(await screen.findByTestId('need-item-1')).toHaveTextContent('потребность 450')
+    // План закупки равен потребности, поэтому «запас 0» не показываем.
+    expect(screen.getByTestId('need-item-1')).not.toHaveTextContent('дефицит')
 
     await user.click(screen.getByRole('button', { name: 'Сохранить' }))
     await waitFor(() => {
@@ -348,6 +347,8 @@ describe('PurchasePlanPage', () => {
     render(<PurchasePlanPage user={DIRECTOR} />)
 
     // Январь по факту: 80 × 1,5 = 120; февраль по плану: 200 × 1,5 = 300.
+    await screen.findByTestId('purchase-row-item-1')
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Показать таблицей' }))
     expect(await screen.findByTestId('need-item-1')).toHaveTextContent('потребность 420')
     const rest = screen.getByTestId('carryover-item-1')
     expect(rest).toHaveTextContent('остаток после янв')
@@ -497,9 +498,7 @@ describe('PurchasePlanPage', () => {
     await screen.findByTestId('purchase-row-item-1')
     const table = screen.getByTestId('purchase-table')
     // Январь закрыт полностью, остаток 15 кг пошёл на февраль: докупить 5 кг.
-    expect(table).toHaveTextContent(
-      'Ближайший заказ: к 01.11.2025 — 5 кг (потребность — февраль 2026)',
-    )
+    expect(table).toHaveTextContent('Заказать 5 кг — срок 01.11.2025 прошёл')
 
     await userEvent.setup().click(screen.getByRole('button', { name: 'Показать таблицей' }))
     const detail = await screen.findByTestId('schedule-table')
@@ -567,8 +566,9 @@ describe('PurchasePlanPage', () => {
     await screen.findByTestId('purchase-row-item-1')
     const table = screen.getByTestId('purchase-table')
     expect(screen.getByTestId('quantity-item-1')).toHaveTextContent('30')
-    expect(table).toHaveTextContent('Потребность закрыта до конца года')
-    expect(table).toHaveTextContent('излишек после февраль 2026 — 12 кг, переносим на 2027 год')
+    expect(table).toHaveTextContent('Потребность закрыта')
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Показать таблицей' }))
+    expect(await screen.findByTestId('need-item-1')).toHaveTextContent('излишек 12')
   })
 
   it('одно сырьё на две позиции: приход считаем общим котлом', async () => {
@@ -608,13 +608,14 @@ describe('PurchasePlanPage', () => {
     // Приход связан только с первой строкой, но считается общим по сырью.
     await screen.findByTestId('purchase-row-item-1')
     const table = screen.getByTestId('purchase-table')
+    expect(table).toHaveTextContent('Заказать 5 кг — срок 01.11.2025 прошёл')
+    for (const toggle of screen.getAllByRole('button', { name: 'Показать таблицей' })) {
+      await userEvent.setup().click(toggle)
+    }
     expect(screen.getAllByTestId('schedule-group')).toHaveLength(2)
     // Нужно 45 кг, пришло 40: обе строки закрыты пропорционально, докупить 5.
     expect(table).toHaveTextContent('перекрыто 40 из 45 кг (88,9 %)')
     expect(table).toHaveTextContent('докупить 5 кг')
-    expect(table).toHaveTextContent(
-      'Ближайший заказ: к 01.11.2025 — 5 кг (потребность — февраль 2026)',
-    )
   })
 
   it('излишек одной позиции закрывает потребность другой позиции', async () => {
@@ -657,6 +658,9 @@ describe('PurchasePlanPage', () => {
     await screen.findByTestId('purchase-row-item-1')
     const table = screen.getByTestId('purchase-table')
     // Январский приход закрыл январь и оставил 10 кг на февраль второй позиции.
+    for (const toggle of screen.getAllByRole('button', { name: 'Показать таблицей' })) {
+      await userEvent.setup().click(toggle)
+    }
     expect(screen.getAllByTestId('schedule-group')).toHaveLength(2)
     expect(table).toHaveTextContent('перекрыто 20 из 20')
     expect(table).not.toHaveTextContent('докупить')
@@ -729,10 +733,10 @@ describe('PurchasePlanPage', () => {
 
     // Январь закрыт альтернативой, февраль — на 2 из 20: докупить 18.
     const table = screen.getByTestId('purchase-table')
-    expect(table).toHaveTextContent('перекрыто 12 из 30 кг (40 %)')
-    expect(table).toHaveTextContent(
-      'Ближайший заказ: к 01.11.2025 — 18 кг (потребность — февраль 2026)',
-    )
+    expect(table).toHaveTextContent('Заказать 18 кг — срок 01.11.2025 прошёл')
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Показать таблицей' }))
+    expect(table).toHaveTextContent('перекрыто 12 (40 %)')
+    expect(table).toHaveTextContent('из них альтернативой 12')
   })
 
   it('показывает diff пересмотренного плана продаж и принимает его к сведению', async () => {

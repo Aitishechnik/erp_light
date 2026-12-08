@@ -551,95 +551,64 @@ function ScheduleTable({
   )
 }
 
-/** График заказа: сводка в строке или кварталы под ней — расчёт один. */
+/** Кварталы графика: месяцы объединены по три, расчёт тот же. */
 function ScheduleView({
   rows,
-  mode,
   year,
   extra,
   unit,
-  showCarry = true,
 }: {
   rows: ScheduleRow[]
-  mode: ScheduleMode
   year: number
   extra: string
   unit: string
-  /** Излишек одной строки не показываем: по сырью он общий, его видно в сводке. */
-  showCarry?: boolean
 }) {
-  const nearest = rows.find((row) => row.remaining > 0) ?? null
-  const last = rows.length > 0 ? rows[rows.length - 1] : null
-  const carry = last ? last.carry : 0
   const extraLine = extra ? <span className="month-fact extra">{extra}</span> : null
 
-  if (mode === 'quarters') {
-    return (
-      <div className="sched-quarters" data-testid="schedule-quarters">
-        {[1, 2, 3, 4].map((quarter, index) => {
-          const group = rows.filter((row) => Math.ceil(row.entry.month / 3) === quarter)
-          if (group.length === 0) return null
-          const need = group.reduce((sum, row) => sum + row.need, 0)
-          const covered = group.reduce((sum, row) => sum + row.covered, 0)
-          const remaining = group.reduce((sum, row) => sum + row.remaining, 0)
-          const first = group.reduce((best, row) =>
-            row.entry.orderYear * 12 + row.entry.orderMonth <
-            best.entry.orderYear * 12 + best.entry.orderMonth
-              ? row
-              : best,
-          )
-          return (
-            <span className="q-card" key={quarter}>
-              <span className="q-title">
-                {QUARTER_TITLES[index]} {year}
-              </span>
-              <span className="q-sum">
-                {formatQuantity(need.toFixed(3))} {unit}
-              </span>
-              <span
-                className={
-                  first.entry.overdue ? 'q-order overdue' : first.soon ? 'q-order soon' : 'q-order'
-                }
-              >
-                заказ к {orderDate(first)}
-              </span>
-              {first.entry.overdue || first.soon ? (
-                <span className="q-note">
-                  {first.entry.overdue ? 'срок прошёл' : 'срок в этом месяце'}
-                </span>
-              ) : null}
-              <span className="q-fact">
-                {remaining > 0
-                  ? `перекрыто ${formatQuantity(covered.toFixed(3))} · докупить ${formatQuantity(
-                      remaining.toFixed(3),
-                    )} ${unit}`
-                  : `перекрыто полностью (${formatQuantity(covered.toFixed(3))} ${unit})`}
-              </span>
-            </span>
-          )
-        })}
-        {extraLine}
-      </div>
-    )
-  }
-
   return (
-    <div className="sched-summary" data-testid="schedule-summary">
-      {nearest ? (
-        <span className="sched-line">
-          Ближайший заказ: <b>к {orderDate(nearest)}</b> —{' '}
-          {formatQuantity(nearest.remaining.toFixed(3))} {unit}
-          <span className="sched-need"> (потребность — {needMonth(nearest, year)})</span>
-        </span>
-      ) : (
-        <span className="sched-done">Потребность закрыта до конца года</span>
-      )}
-      {showCarry && carry > 0 && last ? (
-        <span className="sched-carry">
-          излишек после {needMonth(last, year)} — {formatQuantity(carry.toFixed(3))} {unit},
-          переносим на {year + 1} год
-        </span>
-      ) : null}
+    <div className="sched-quarters" data-testid="schedule-quarters">
+      {[1, 2, 3, 4].map((quarter, index) => {
+        const group = rows.filter((row) => Math.ceil(row.entry.month / 3) === quarter)
+        if (group.length === 0) return null
+        const need = group.reduce((sum, row) => sum + row.need, 0)
+        const covered = group.reduce((sum, row) => sum + row.covered, 0)
+        const remaining = group.reduce((sum, row) => sum + row.remaining, 0)
+        const first = group.reduce((best, row) =>
+          row.entry.orderYear * 12 + row.entry.orderMonth <
+          best.entry.orderYear * 12 + best.entry.orderMonth
+            ? row
+            : best,
+        )
+        return (
+          <span className="q-card" key={quarter}>
+            <span className="q-title">
+              {QUARTER_TITLES[index]} {year}
+            </span>
+            <span className="q-sum">
+              {formatQuantity(need.toFixed(3))} {unit}
+            </span>
+            <span
+              className={
+                first.entry.overdue ? 'q-order overdue' : first.soon ? 'q-order soon' : 'q-order'
+              }
+            >
+              заказ к {orderDate(first)}
+            </span>
+            {first.entry.overdue || first.soon ? (
+              <span className="q-note">
+                {first.entry.overdue ? 'срок прошёл' : 'срок в этом месяце'}
+              </span>
+            ) : null}
+            <span className="q-fact">
+              {remaining > 0
+                ? `перекрыто ${formatQuantity(covered.toFixed(3))} · докупить ${formatQuantity(
+                    remaining.toFixed(3),
+                  )} ${unit}`
+                : `перекрыто полностью (${formatQuantity(covered.toFixed(3))} ${unit})`}
+            </span>
+          </span>
+        )
+      })}
       {extraLine}
     </div>
   )
@@ -1472,11 +1441,6 @@ export function PurchasePlanPage({ user, focus }: { user: SessionUser; focus?: s
                                   plan.year,
                                 )
                             const needTotal = hasNorm ? needTotalOf(monthsForNeed, normValue) : 0
-                            const planQuantity = Number(quantity)
-                            const gap =
-                              hasNorm && Number.isFinite(planQuantity)
-                                ? planQuantity - needTotal
-                                : 0
                             const price = normalize(row.priceRub)
                             const sum =
                               price !== '' && QTY_PATTERN.test(quantity)
@@ -1487,8 +1451,24 @@ export function PurchasePlanPage({ user, focus }: { user: SessionUser; focus?: s
                             const alternativeUsed = (coverage.used.get(row.key)?.total ?? 0) / 1000
                             const group = coverage.group.get(groupKey(row))
                             const rowSchedule = coverage.byRow.get(row.key) ?? []
-                            const grouped = (group?.rows ?? 1) > 1 || (group?.alternatives ?? 0) > 0
                             const expanded = openSchedule.includes(row.key)
+                            // В строке — только действие: что и к какой дате заказать.
+                            const nearestOrder =
+                              rowSchedule.find((item) => item.remaining > 0) ?? null
+                            const rowNeed = rowSchedule.reduce((sum, item) => sum + item.need, 0)
+                            const rowCovered = rowSchedule.reduce(
+                              (sum, item) => sum + item.covered,
+                              0,
+                            )
+                            const rowRemaining = rowSchedule.reduce(
+                              (sum, item) => sum + item.remaining,
+                              0,
+                            )
+                            const coveredShare = rowNeed > 0 ? (rowCovered / rowNeed) * 100 : 0
+                            const rowCarry =
+                              rowSchedule.length > 0
+                                ? (rowSchedule[rowSchedule.length - 1]?.carry ?? 0)
+                                : 0
                             // График «ниже» — сразу под своей строкой, а не в конце позиции.
                             const wideGrouped = (group?.rows ?? 1) > 1
                             // Таблица и кварталы — сразу под своей строкой, а не в конце позиции.
@@ -1499,26 +1479,55 @@ export function PurchasePlanPage({ user, focus }: { user: SessionUser; focus?: s
                             const wideRow = showWide ? (
                               <tr className="schedule-wide">
                                 <td colSpan={8}>
+                                  <div className="sched-wide-summary">
+                                    {wideGrouped && group ? (
+                                      <GroupNote
+                                        group={group}
+                                        year={plan.year}
+                                        unit={row.unit || 'ед.'}
+                                      />
+                                    ) : rowSchedule.length > 1 ? (
+                                      <span className="sched-line" data-testid={`need-${row.key}`}>
+                                        потребность {formatQuantity(rowNeed.toFixed(3))}{' '}
+                                        {row.unit || 'ед.'} · перекрыто{' '}
+                                        {formatQuantity(rowCovered.toFixed(3))} (
+                                        {formatQuantity(coveredShare.toFixed(1))} %) · докупить{' '}
+                                        {formatQuantity(rowRemaining.toFixed(3))}{' '}
+                                        {row.unit || 'ед.'}
+                                        {(group?.alternativeUsed ?? 0) > 0
+                                          ? ` · из них альтернативой ${formatQuantity(
+                                              (group?.alternativeUsed ?? 0).toFixed(3),
+                                            )}`
+                                          : ''}
+                                        {rowCarry > 0
+                                          ? ` · излишек ${formatQuantity(
+                                              rowCarry.toFixed(3),
+                                            )} ${row.unit || 'ед.'} на ${plan.year + 1}`
+                                          : ''}
+                                      </span>
+                                    ) : null}
+                                    {Number(row.carryover) > 0 && row.carryoverMonth ? (
+                                      <span
+                                        className="sched-line sched-carryover"
+                                        data-testid={`carryover-${row.key}`}
+                                      >
+                                        остаток после {monthShort(row.carryoverMonth)} {plan.year}:{' '}
+                                        {formatQuantity(Number(row.carryover).toFixed(3))}{' '}
+                                        {row.unit || 'ед.'} — на складе, закрывает следующие месяцы
+                                      </span>
+                                    ) : null}
+                                  </div>
                                   {scheduleMode === 'quarters' ? (
                                     <>
                                       <div className="sched-wide-head">
                                         <b>{row.productName || 'Сырьё'}</b>
                                         {row.countryName ? ` · ${row.countryName}` : ''}
-                                        {wideGrouped && group ? (
-                                          <GroupNote
-                                            group={group}
-                                            year={plan.year}
-                                            unit={row.unit || 'ед.'}
-                                          />
-                                        ) : null}
                                       </div>
                                       <ScheduleView
                                         rows={rowSchedule}
-                                        mode="quarters"
                                         year={plan.year}
                                         extra={extraFacts(row, group?.months ?? monthsOf(schedule))}
                                         unit={row.unit || 'ед.'}
-                                        showCarry={!wideGrouped}
                                       />
                                     </>
                                   ) : null}
@@ -1725,11 +1734,6 @@ export function PurchasePlanPage({ user, focus }: { user: SessionUser; focus?: s
                                           >
                                             потребность {formatQuantity(needTotal.toFixed(3))}{' '}
                                             {row.unit || 'ед.'}
-                                            {Math.abs(gap) >= 0.0005
-                                              ? ` · ${gap > 0 ? 'запас' : 'дефицит'} ${formatQuantity(
-                                                  Math.abs(gap).toFixed(3),
-                                                )}`
-                                              : ''}
                                           </span>
                                         ) : (
                                           <span className="hint">коэффициент не задан</span>
@@ -1739,73 +1743,44 @@ export function PurchasePlanPage({ user, focus }: { user: SessionUser; focus?: s
                                           сырья не хватает
                                         </span>
                                       </span>
-                                    ) : (
+                                    ) : hasNorm ? (
                                       <>
-                                        {hasNorm ? (
+                                        {nearestOrder ? (
                                           <span
-                                            className="sched-line"
-                                            data-testid={`need-${row.key}`}
+                                            className={
+                                              nearestOrder.entry.overdue
+                                                ? 'sched-line sched-overdue'
+                                                : 'sched-line'
+                                            }
+                                            data-testid={`order-${row.key}`}
                                           >
-                                            потребность {formatQuantity(needTotal.toFixed(3))}{' '}
-                                            {row.unit || 'ед.'}
-                                            {Math.abs(gap) >= 0.0005
-                                              ? ` · ${gap > 0 ? 'запас' : 'дефицит'} ${formatQuantity(
-                                                  Math.abs(gap).toFixed(3),
-                                                )}`
-                                              : ''}
+                                            Заказать{' '}
+                                            <b>
+                                              {formatQuantity(nearestOrder.remaining.toFixed(3))}{' '}
+                                              {row.unit || 'ед.'}
+                                            </b>
+                                            {nearestOrder.entry.overdue
+                                              ? ` — срок ${orderDate(nearestOrder)} прошёл`
+                                              : ` к ${orderDate(nearestOrder)}`}
                                           </span>
                                         ) : (
-                                          <span className="hint">коэффициент не задан</span>
+                                          <span className="sched-done">Потребность закрыта</span>
                                         )}
-                                        {Number(row.carryover) > 0 && row.carryoverMonth ? (
-                                          <span
-                                            className="sched-line sched-carryover"
-                                            data-testid={`carryover-${row.key}`}
-                                          >
-                                            остаток после {monthShort(row.carryoverMonth)}{' '}
-                                            {plan.year}:{' '}
-                                            {formatQuantity(Number(row.carryover).toFixed(3))}{' '}
-                                            {row.unit || 'ед.'} — на складе, закрывает следующие
-                                            месяцы
-                                          </span>
-                                        ) : null}
-                                        {scheduleMode === 'summary' ? (
-                                          <ScheduleView
-                                            rows={rowSchedule}
-                                            mode="summary"
-                                            year={plan.year}
-                                            extra={extraFacts(
-                                              row,
-                                              group?.months ?? monthsOf(schedule),
-                                            )}
-                                            unit={row.unit || 'ед.'}
-                                            showCarry={!grouped}
-                                          />
-                                        ) : (
-                                          <span className="hint sched-below">график ниже</span>
-                                        )}
-                                        {scheduleMode === 'summary' && grouped && group ? (
-                                          <GroupNote
-                                            group={group}
-                                            year={plan.year}
-                                            unit={row.unit || 'ед.'}
-                                          />
-                                        ) : null}
                                         <button
                                           type="button"
                                           className={
-                                            openSchedule.includes(row.key)
+                                            expanded
                                               ? 'mini sched-toggle active'
                                               : 'mini sched-toggle'
                                           }
-                                          aria-expanded={openSchedule.includes(row.key)}
+                                          aria-expanded={expanded}
                                           onClick={() => toggleSchedule(row.key)}
                                         >
-                                          {openSchedule.includes(row.key)
-                                            ? 'Скрыть таблицу'
-                                            : 'Показать таблицей'}
+                                          {expanded ? 'Скрыть таблицу' : 'Показать таблицей'}
                                         </button>
                                       </>
+                                    ) : (
+                                      <span className="hint">коэффициент не задан</span>
                                     )}
                                   </td>
                                   <td>

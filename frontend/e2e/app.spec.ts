@@ -783,10 +783,10 @@ test('закупщик раскладывает потребность план�
   await page.getByLabel('Страна FIN-1 1').selectOption('th-1')
   await page.getByLabel('Коэффициент FIN-1 1').fill('1.5')
   await page.getByLabel('Цена FIN-1 1').fill('500')
-  // Коэффициент даёт количество 300 × 1,5 = 450 — это и есть потребность.
-  await expect(page.getByTestId('purchase-table')).toContainText('потребность 450')
-  await expect(page.getByTestId('purchase-table')).toContainText('Ближайший заказ')
-  // Покрытие считается по норме: январь 100 × 1,5 = 150 кг, а не 10.
+  // Коэффициент даёт количество 300 × 1,5 = 450; в строке — что и когда заказать.
+  await expect(page.getByTestId('purchase-table')).toContainText('450 кг')
+  await expect(page.getByTestId('purchase-table')).toContainText('Заказать')
+  // Первая потребность по норме: январь 100 × 1,5 = 150 кг, а не 10.
   await expect(page.getByTestId('purchase-table')).toContainText('150 кг')
   // Видов графика два — «кратко» и «кварталы»; вид «полосой» убран.
   await expect(page.getByRole('button', { name: 'полосой' })).toHaveCount(0)
@@ -815,10 +815,13 @@ test('закупщик раскладывает потребность план�
   }
   expect(sent.items[0]?.norm).toBe('1.5')
   expect(sent.items[0]?.quantity).toBe('450')
-  await expect(page.getByTestId('need-pi-0')).toContainText('потребность 450')
   // Количество посчитано по коэффициенту и ушло на сервер вместе со строкой.
   await expect(page.getByTestId('quantity-pi-0')).toContainText('450')
   await expect(page.getByTestId('quantity-pi-0')).toContainText('кг')
+  // Детали (потребность) — в раскрытии строки.
+  await page.getByRole('button', { name: 'Показать таблицей' }).first().click()
+  await expect(page.getByTestId('need-pi-0')).toContainText('потребность 450')
+  await page.getByRole('button', { name: 'Скрыть таблицу' }).first().click()
   await expect(page.getByTestId('purchase-table')).toContainText('Таиланд')
   await expect(page.getByTestId('position-FIN-1')).toContainText('разложено')
 
