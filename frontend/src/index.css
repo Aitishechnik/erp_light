@@ -3075,6 +3075,25 @@ button.primary:disabled,
   font-size: 0.72rem;
 }
 
+/* «+ альтернатива» в узкой колонке не должна рваться на две строки. */
+.purchase-table .alt-add {
+  white-space: nowrap;
+  padding: 0 0.35rem;
+  font-size: 0.72rem;
+}
+
+/* Поле поиска узкое и показывает только код 1С: название сырья — второй
+   строкой, чтобы строку можно было узнать, не открывая список. */
+.purchase-table .raw-name {
+  display: block;
+  margin-top: 2px;
+  color: var(--muted);
+  font-size: 0.72rem;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .row-remove {
   width: 24px;
   height: 24px;
@@ -3245,7 +3264,9 @@ button.primary:disabled,
 
 .purchase-table .plan-grid td {
   white-space: normal;
-  vertical-align: middle;
+  /* Поля прижаты к верху: вторая строка (название сырья, срок доставки) и
+     кнопка «+ альтернатива» иначе сдвигают соседние поля вниз «лесенкой». */
+  vertical-align: top;
 }
 
 .purchase-table .plan-grid td.supplier-cell {
@@ -3253,31 +3274,31 @@ button.primary:disabled,
 }
 
 .plan-grid th:nth-child(1) {
-  width: 24%;
+  width: 13%;
 }
 
 .plan-grid th:nth-child(2) {
-  width: 14%;
+  width: 13%;
 }
 
-/* Коэффициент — узкое числовое поле, отдельная колонка со своим заголовком. */
+/* Поля ввода одной ширины: сырьё, страна, коэффициент и цена не «лесенкой». */
 .plan-grid th:nth-child(3) {
-  width: 7%;
+  width: 13%;
 }
 
 /* Количество только для чтения: считается как итог позиции × коэффициент. */
 .plan-grid th:nth-child(4) {
-  width: 8%;
+  width: 9%;
 }
 
 .plan-grid th:nth-child(5) {
-  width: 7%;
+  width: 13%;
 }
 
 /* «График заказа» — самый широкий столбец: в нём сводка, приход по сырью и
    кнопка таблицы; колонка действий справа узкая, там только «×». */
 .plan-grid th:nth-child(6) {
-  width: 10%;
+  width: 9%;
 }
 
 .plan-grid th:nth-child(7) {
@@ -3307,7 +3328,17 @@ button.primary:disabled,
 .purchase-table .plan-grid td select {
   width: 100%;
   min-width: 0;
-  font-size: 0.8rem;
+  font-size: 0.75rem;
+}
+
+/* Поля в строке плана одной высоты: select выше инпута из-за стрелки,
+   иначе строка выглядит ступеньками. */
+.purchase-table .plan-grid td input,
+.purchase-table .plan-grid td select,
+.purchase-table .plan-grid .search-select input {
+  height: 32px;
+  padding-top: 0;
+  padding-bottom: 0;
 }
 
 /* В режиме чтения значения — обычным тёмным текстом, действия не «призраки». */

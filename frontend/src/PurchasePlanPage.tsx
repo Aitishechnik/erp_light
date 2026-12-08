@@ -1575,6 +1575,11 @@ export function PurchasePlanPage({ user, focus }: { user: SessionUser; focus?: s
                                     ) : (
                                       row.productName
                                     )}
+                                    {canEdit && row.productName ? (
+                                      <span className="raw-name" title={row.productName}>
+                                        {row.productName}
+                                      </span>
+                                    ) : null}
                                     {isAlternative ? (
                                       <span
                                         className="badge badge-alt"
