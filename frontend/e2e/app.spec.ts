@@ -898,6 +898,30 @@ test('коммерческий директор отправляет годов�
   page,
 }) => {
   let submitted = false
+  const baseItem = {
+    manager_id: 'sm-1',
+    manager_name: 'Иван Петров',
+    client_id: 'client-1',
+    client_name: 'ООО Ромашка',
+    product_id: 'p-1',
+    product_code: 'SKU-1',
+    product_name: 'Товар 1',
+    unit: 'кг',
+    month: 1,
+    quantity: '10.000',
+  }
+  const items = [
+    baseItem,
+    { ...baseItem, month: 7, quantity: '5.000' },
+    {
+      ...baseItem,
+      product_id: 'p-2',
+      product_code: 'SKU-2',
+      product_name: 'Товар 2',
+      unit: 'шт',
+      quantity: '2.500',
+    },
+  ]
   await mockSession(page, COMMERCIAL)
   await page.route('**/api/v1/annual-sales-plans**', (route) => {
     if (route.request().method() === 'POST') {
@@ -910,6 +934,7 @@ test('коммерческий директор отправляет годов�
       json: annual({
         status: submitted ? 'on_review' : 'draft',
         status_title: submitted ? 'На финальном согласовании' : 'Не отправлен',
+        items,
       }),
     })
   })
@@ -917,6 +942,13 @@ test('коммерческий директор отправляет годов�
   await page.goto('/')
   await openSection(page, 'Планирование', 'Годовой план отдела')
   await expect(page.getByTestId('annual-status')).toContainText('Не отправлен')
+  await expect(page.getByTestId('annual-managers')).toContainText('Иван Петров')
+
+  await page.getByRole('tab', { name: 'Итог по позициям' }).click()
+  await expect(page.getByTestId('annual-position-totals')).toContainText('SKU-1')
+  await expect(page.getByTestId('annual-position-totals')).toContainText('15')
+  await expect(page.getByTestId('annual-positions-summary')).toContainText('Итого: 15 кг · 2,5 шт')
+  await page.getByRole('tab', { name: 'Планы менеджеров' }).click()
   await expect(page.getByTestId('annual-managers')).toContainText('Иван Петров')
 
   await page.getByRole('button', { name: 'Отправить на финальное согласование' }).click()

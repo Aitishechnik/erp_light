@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react'
+import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { AnnualSalesPlanPage } from './AnnualSalesPlanPage'
@@ -182,5 +182,123 @@ describe('AnnualSalesPlanPage', () => {
 
     expect(await screen.findByTestId('annual-stale')).toHaveTextContent('нужно повторное финальное')
     expect(screen.getByRole('button', { name: 'Вернуть в работу' })).toBeInTheDocument()
+  })
+
+  it('итог по позициям складывает менеджеров, клиентов и месяцы', async () => {
+    const user = userEvent.setup()
+    mockApi({
+      '/annual-sales-plans': {
+        body: annual({
+          items: [
+            {
+              manager_id: 'sm-1',
+              manager_name: 'Иван Петров',
+              client_id: 'client-1',
+              client_name: 'ООО Ромашка',
+              product_id: 'p-1',
+              product_code: 'SKU-1',
+              product_name: 'Товар 1',
+              unit: 'кг',
+              month: 1,
+              quantity: '10.000',
+            },
+            {
+              manager_id: 'sm-2',
+              manager_name: 'Пётр Сидоров',
+              client_id: 'client-2',
+              client_name: 'ООО Лютик',
+              product_id: 'p-1',
+              product_code: 'SKU-1',
+              product_name: 'Товар 1',
+              unit: 'кг',
+              month: 12,
+              quantity: '5.000',
+            },
+            {
+              manager_id: 'sm-1',
+              manager_name: 'Иван Петров',
+              client_id: 'client-1',
+              client_name: 'ООО Ромашка',
+              product_id: 'p-2',
+              product_code: 'SKU-2',
+              product_name: 'Товар 2',
+              unit: 'шт',
+              month: 3,
+              quantity: '2.500',
+            },
+          ],
+        }),
+      },
+    })
+    render(<AnnualSalesPlanPage user={COMMERCIAL} />)
+
+    await user.click(await screen.findByRole('tab', { name: 'Итог по позициям' }))
+
+    expect(screen.queryByTestId('annual-managers')).toBeNull()
+    const rows = within(screen.getByTestId('annual-position-totals')).getAllByRole('row')
+    expect(rows).toHaveLength(3)
+    const first = within(rows[1] as HTMLElement).getAllByRole('cell')
+    expect(first[0]).toHaveTextContent('SKU-1')
+    expect(first[1]).toHaveTextContent('Товар 1')
+    expect(first[3]).toHaveTextContent(/^15$/)
+    const summary = screen.getByTestId('annual-positions-summary')
+    expect(summary).toHaveTextContent('Позиций: 2')
+    expect(summary).toHaveTextContent('Итого: 15 кг · 2,5 шт')
+  })
+
+  it('поиск в итоге по позициям оставляет только совпавшие строки', async () => {
+    const user = userEvent.setup()
+    mockApi({
+      '/annual-sales-plans': {
+        body: annual({
+          items: [
+            {
+              manager_id: 'sm-1',
+              manager_name: 'Иван Петров',
+              client_id: 'client-1',
+              client_name: 'ООО Ромашка',
+              product_id: 'p-1',
+              product_code: 'SKU-1',
+              product_name: 'Товар 1',
+              unit: 'кг',
+              month: 1,
+              quantity: '10.000',
+            },
+            {
+              manager_id: 'sm-1',
+              manager_name: 'Иван Петров',
+              client_id: 'client-1',
+              client_name: 'ООО Ромашка',
+              product_id: 'p-2',
+              product_code: 'SKU-2',
+              product_name: 'Товар 2',
+              unit: 'шт',
+              month: 3,
+              quantity: '2.500',
+            },
+          ],
+        }),
+      },
+    })
+    render(<AnnualSalesPlanPage user={COMMERCIAL} />)
+
+    await user.click(await screen.findByRole('tab', { name: 'Итог по позициям' }))
+    await user.type(screen.getByLabelText('Поиск по коду или названию позиции'), 'товар 2')
+
+    const rows = within(screen.getByTestId('annual-position-totals')).getAllByRole('row')
+    expect(rows).toHaveLength(2)
+    expect(rows[1]).toHaveTextContent('Товар 2')
+    expect(screen.getByTestId('annual-positions-summary')).toHaveTextContent('Итого: 2,5 шт')
+  })
+
+  it('показывает пустой итог, когда утверждённых строк нет', async () => {
+    const user = userEvent.setup()
+    mockApi({ '/annual-sales-plans': { body: annual({ items: [] }) } })
+    render(<AnnualSalesPlanPage user={COMMERCIAL} />)
+
+    await user.click(await screen.findByRole('tab', { name: 'Итог по позициям' }))
+    expect(screen.getByTestId('annual-positions-empty')).toHaveTextContent(
+      'Утверждённых позиций пока нет',
+    )
   })
 })

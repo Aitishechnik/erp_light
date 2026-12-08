@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import {
   type AnnualSalesPlan,
+  type AnnualSalesPlanItem,
   annualSalesPlanAction,
   can,
   errorMessage,
@@ -12,12 +13,53 @@ import {
   type SessionUser,
 } from './api'
 import { PageHelp } from './PageHelp'
+import { SortableTh } from './SortableTh'
+import { type SortState, sortRows, toggleSort } from './tableSort'
+
+type PositionTotal = {
+  product_id: string
+  product_code: string
+  product_name: string
+  unit: string
+  /** Количество в тысячных долях: сумма не накапливает ошибку округления. */
+  thousandths: number
+}
+
+/** Годовой итог по позициям: менеджеры, клиенты и месяцы складываются в одну строку. */
+function positionTotals(items: AnnualSalesPlanItem[]): PositionTotal[] {
+  const byProduct = new Map<string, PositionTotal>()
+  for (const item of items) {
+    const parsed = Number(item.quantity)
+    if (!Number.isFinite(parsed)) continue
+    const thousandths = Math.round(parsed * 1000)
+    const existing = byProduct.get(item.product_id)
+    if (existing) {
+      existing.thousandths += thousandths
+      continue
+    }
+    byProduct.set(item.product_id, {
+      product_id: item.product_id,
+      product_code: item.product_code,
+      product_name: item.product_name,
+      unit: item.unit,
+      thousandths,
+    })
+  }
+  return [...byProduct.values()]
+}
+
+function quantityText(thousandths: number): string {
+  return formatQuantity((thousandths / 1000).toFixed(3))
+}
 
 export function AnnualSalesPlanPage({ user, focus }: { user: SessionUser; focus?: string[] }) {
   const thisYear = new Date().getFullYear()
   const [year, setYear] = useState(focus?.[0] ? Number(focus[0]) : thisYear)
   const [annual, setAnnual] = useState<AnnualSalesPlan | null>(null)
   const [managerFilter, setManagerFilter] = useState('')
+  const [tab, setTab] = useState<'managers' | 'positions'>('managers')
+  const [query, setQuery] = useState('')
+  const [sort, setSort] = useState<SortState>({ column: 'product', direction: 'asc' })
   const [reason, setReason] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -75,6 +117,26 @@ export function AnnualSalesPlanPage({ user, focus }: { user: SessionUser; focus?
   const items = managerFilter
     ? annual.items.filter((row) => row.manager_id === managerFilter)
     : annual.items
+
+  const totals = positionTotals(annual.items)
+  const normalizedQuery = query.trim().toLowerCase()
+  const visibleTotals = normalizedQuery
+    ? totals.filter(
+        (row) =>
+          row.product_code.toLowerCase().includes(normalizedQuery) ||
+          row.product_name.toLowerCase().includes(normalizedQuery),
+      )
+    : totals
+  const sortedTotals = sortRows(visibleTotals, sort, (row, column) =>
+    column === 'quantity' ? row.thousandths : row.product_name,
+  )
+  const totalsByUnit = new Map<string, number>()
+  for (const row of sortedTotals) {
+    totalsByUnit.set(row.unit, (totalsByUnit.get(row.unit) ?? 0) + row.thousandths)
+  }
+  const unitTotals = [...totalsByUnit.entries()]
+    .sort(([left], [right]) => left.localeCompare(right, 'ru'))
+    .map(([unit, thousandths]) => `${quantityText(thousandths)} ${unit}`)
 
   return (
     <section>
@@ -223,91 +285,184 @@ export function AnnualSalesPlanPage({ user, focus }: { user: SessionUser; focus?
         {!maySubmit && !mayApprove ? <span className="status-chip">Только просмотр</span> : null}
       </div>
 
-      <table data-testid="annual-managers">
-        <thead>
-          <tr>
-            <th scope="col">Менеджер</th>
-            <th scope="col">План</th>
-            <th scope="col" className="num">
-              Позиций
-            </th>
-            <th scope="col" className="num">
-              Клиентов
-            </th>
-          </tr>
-        </thead>
-        <tbody>
-          {annual.managers.map((row) => (
-            <tr key={row.manager_id}>
-              <td>{row.manager_name}</td>
-              <td>
-                <span className={`badge status-${row.plan_status ?? 'draft'}`}>
-                  {row.plan_status_title ?? 'Плана нет'}
-                </span>
-              </td>
-              <td className="num">{row.positions}</td>
-              <td className="num">{row.clients}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-
-      <div className="toolbar annual-items-head">
-        <span className="hint">Утверждённые строки плана отдела</span>
-        <span className="sep" />
-        <select
-          aria-label="Менеджер"
-          value={managerFilter}
-          onChange={(event) => setManagerFilter(event.target.value)}
+      <div className="mode-tabs" role="tablist" aria-label="Раздел годового плана">
+        <button
+          type="button"
+          role="tab"
+          id="annual-tab-managers"
+          aria-selected={tab === 'managers'}
+          aria-controls="annual-panel-managers"
+          className={tab === 'managers' ? 'mode-tab active' : 'mode-tab'}
+          onClick={() => setTab('managers')}
         >
-          <option value="">Все менеджеры</option>
-          {annual.managers.map((row) => (
-            <option key={row.manager_id} value={row.manager_id}>
-              {row.manager_name}
-            </option>
-          ))}
-        </select>
+          Планы менеджеров
+        </button>
+        <button
+          type="button"
+          role="tab"
+          id="annual-tab-positions"
+          aria-selected={tab === 'positions'}
+          aria-controls="annual-panel-positions"
+          className={tab === 'positions' ? 'mode-tab active' : 'mode-tab'}
+          onClick={() => setTab('positions')}
+        >
+          Итог по позициям
+        </button>
       </div>
 
-      <div className="purchase-table">
-        <table data-testid="annual-items">
-          <thead>
-            <tr>
-              <th scope="col">Менеджер</th>
-              <th scope="col">Клиент</th>
-              <th scope="col">Товар</th>
-              <th scope="col">Месяц</th>
-              <th scope="col" className="num">
-                Количество
-              </th>
-            </tr>
-          </thead>
-          <tbody>
-            {items.length === 0 ? (
+      {tab === 'managers' ? (
+        <div role="tabpanel" id="annual-panel-managers" aria-labelledby="annual-tab-managers">
+          <table data-testid="annual-managers">
+            <thead>
               <tr>
-                <td colSpan={5} className="hint" data-testid="annual-empty">
-                  Утверждённых строк пока нет.
-                </td>
+                <th scope="col">Менеджер</th>
+                <th scope="col">План</th>
+                <th scope="col" className="num">
+                  Позиций
+                </th>
+                <th scope="col" className="num">
+                  Клиентов
+                </th>
               </tr>
-            ) : (
-              items.map((row) => (
-                <tr key={`${row.manager_id}-${row.client_id}-${row.product_id}-${row.month}`}>
+            </thead>
+            <tbody>
+              {annual.managers.map((row) => (
+                <tr key={row.manager_id}>
                   <td>{row.manager_name}</td>
-                  <td>{row.client_name}</td>
                   <td>
-                    {row.product_code} · {row.product_name}
-                    <span className="unit">, {row.unit}</span>
+                    <span className={`badge status-${row.plan_status ?? 'draft'}`}>
+                      {row.plan_status_title ?? 'Плана нет'}
+                    </span>
                   </td>
-                  <td>{MONTH_TITLES[row.month - 1]}</td>
-                  <td className="num">
-                    {formatQuantity(row.quantity)} {row.unit}
-                  </td>
+                  <td className="num">{row.positions}</td>
+                  <td className="num">{row.clients}</td>
                 </tr>
-              ))
-            )}
-          </tbody>
-        </table>
-      </div>
+              ))}
+            </tbody>
+          </table>
+
+          <div className="toolbar annual-items-head">
+            <span className="hint">Утверждённые строки плана отдела</span>
+            <span className="sep" />
+            <select
+              aria-label="Менеджер"
+              value={managerFilter}
+              onChange={(event) => setManagerFilter(event.target.value)}
+            >
+              <option value="">Все менеджеры</option>
+              {annual.managers.map((row) => (
+                <option key={row.manager_id} value={row.manager_id}>
+                  {row.manager_name}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="purchase-table">
+            <table data-testid="annual-items">
+              <thead>
+                <tr>
+                  <th scope="col">Менеджер</th>
+                  <th scope="col">Клиент</th>
+                  <th scope="col">Товар</th>
+                  <th scope="col">Месяц</th>
+                  <th scope="col" className="num">
+                    Количество
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
+                {items.length === 0 ? (
+                  <tr>
+                    <td colSpan={5} className="hint" data-testid="annual-empty">
+                      Утверждённых строк пока нет.
+                    </td>
+                  </tr>
+                ) : (
+                  items.map((row) => (
+                    <tr key={`${row.manager_id}-${row.client_id}-${row.product_id}-${row.month}`}>
+                      <td>{row.manager_name}</td>
+                      <td>{row.client_name}</td>
+                      <td>
+                        {row.product_code} · {row.product_name}
+                        <span className="unit">, {row.unit}</span>
+                      </td>
+                      <td>{MONTH_TITLES[row.month - 1]}</td>
+                      <td className="num">
+                        {formatQuantity(row.quantity)} {row.unit}
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      ) : (
+        <div role="tabpanel" id="annual-panel-positions" aria-labelledby="annual-tab-positions">
+          <div className="purchase-summary" data-testid="annual-positions-summary">
+            <span>
+              Позиций: <strong>{sortedTotals.length}</strong>
+            </span>
+            {unitTotals.length > 0 ? (
+              <span className="total">Итого: {unitTotals.join(' · ')}</span>
+            ) : null}
+          </div>
+
+          <div className="toolbar annual-items-head">
+            <input
+              aria-label="Поиск по коду или названию позиции"
+              placeholder="Поиск по коду или названию"
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+            />
+          </div>
+
+          <div className="purchase-table">
+            <table data-testid="annual-position-totals">
+              <thead>
+                <tr>
+                  <th scope="col">Код</th>
+                  <SortableTh
+                    column="product"
+                    title="Позиция"
+                    sort={sort}
+                    onSort={(column) => setSort((current) => toggleSort(current, column))}
+                  />
+                  <th scope="col">Единица</th>
+                  <SortableTh
+                    column="quantity"
+                    title="Итого за год"
+                    sort={sort}
+                    onSort={(column) => setSort((current) => toggleSort(current, column))}
+                    className="num"
+                  />
+                </tr>
+              </thead>
+              <tbody>
+                {sortedTotals.length === 0 ? (
+                  <tr>
+                    <td colSpan={4} className="hint" data-testid="annual-positions-empty">
+                      {annual.items.length === 0
+                        ? 'Утверждённых позиций пока нет.'
+                        : 'Ничего не найдено по запросу.'}
+                    </td>
+                  </tr>
+                ) : (
+                  sortedTotals.map((row) => (
+                    <tr key={row.product_id}>
+                      <td>{row.product_code}</td>
+                      <td>{row.product_name}</td>
+                      <td>{row.unit}</td>
+                      <td className="num">{quantityText(row.thousandths)}</td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
     </section>
   )
 }
