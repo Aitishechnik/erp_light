@@ -776,14 +776,15 @@ test('закупщик раскладывает потребность план�
   await expect(page.getByTestId('empty-FIN-1')).toContainText('Сырьё не добавлено')
 
   await page.getByRole('button', { name: 'Добавить сырьё FIN-1' }).click()
-  await page.getByLabel('Сырьё FIN-1 1').selectOption('raw-1')
+  // Сырьё ищется по коду 1С: вводим часть кода и выбираем из списка.
+  await page.getByRole('combobox', { name: 'Сырьё FIN-1 1' }).click()
+  await page.getByRole('combobox', { name: 'Сырьё FIN-1 1' }).fill('RAW-1')
+  await page.getByRole('option', { name: /RAW-1/ }).click()
   await page.getByLabel('Страна FIN-1 1').selectOption('th-1')
-  await page.getByLabel('Количество FIN-1 1').fill('30')
-  await page.getByLabel('Норма FIN-1 1').fill('1.5')
+  await page.getByLabel('Коэффициент FIN-1 1').fill('1.5')
   await page.getByLabel('Цена FIN-1 1').fill('500')
-  // Норма даёт потребность 300 × 1,5 = 450: план 30 — дефицит 420.
+  // Коэффициент даёт количество 300 × 1,5 = 450 — это и есть потребность.
   await expect(page.getByTestId('purchase-table')).toContainText('потребность 450')
-  await expect(page.getByTestId('purchase-table')).toContainText('дефицит 420')
   await expect(page.getByTestId('purchase-table')).toContainText('Ближайший заказ')
   // Покрытие считается по норме: январь 100 × 1,5 = 150 кг, а не 10.
   await expect(page.getByTestId('purchase-table')).toContainText('150 кг')
@@ -810,23 +811,29 @@ test('закупщик раскладывает потребность план�
   )
   await page.getByRole('button', { name: 'Сохранить', exact: true }).click()
   const sent = JSON.parse((await savedNorm).postData() ?? '{}') as {
-    items: { norm?: string | null }[]
+    items: { norm?: string | null; quantity?: string }[]
   }
   expect(sent.items[0]?.norm).toBe('1.5')
+  expect(sent.items[0]?.quantity).toBe('450')
   await expect(page.getByTestId('need-pi-0')).toContainText('потребность 450')
+  // Количество посчитано по коэффициенту и ушло на сервер вместе со строкой.
+  await expect(page.getByTestId('quantity-pi-0')).toContainText('450')
+  await expect(page.getByTestId('quantity-pi-0')).toContainText('кг')
   await expect(page.getByTestId('purchase-table')).toContainText('Таиланд')
   await expect(page.getByTestId('position-FIN-1')).toContainText('разложено')
 
   // Альтернатива — под основной строкой: у неё своё сырьё и своя страна.
   await page.getByRole('button', { name: 'Добавить альтернативу FIN-1 1' }).click()
-  await page.getByLabel('Сырьё FIN-1 2').selectOption('raw-1')
+  await page.getByRole('combobox', { name: 'Сырьё FIN-1 2' }).click()
+  await page.getByRole('combobox', { name: 'Сырьё FIN-1 2' }).fill('RAW-1')
+  await page.getByRole('option', { name: /RAW-1/ }).click()
   await page.getByLabel('Страна FIN-1 2').selectOption('cn-1')
-  await page.getByLabel('Количество FIN-1 2').fill('10')
-  await page.getByLabel('Норма FIN-1 2').fill('2')
+  // У альтернативы свой коэффициент: 300 × 2 = 600 кг.
+  await page.getByLabel('Коэффициент FIN-1 2').fill('2')
   await page.getByLabel('Цена FIN-1 2').fill('450')
   await page.getByRole('button', { name: 'Сохранить', exact: true }).click()
   await expect(page.getByTestId('alt-badge-pi-1')).toContainText('альтернатива')
-  await expect(page.getByTestId('alt-pi-1')).toContainText('план 10')
+  await expect(page.getByTestId('alt-pi-1')).toContainText('план 600')
   await expect(page.getByTestId('need-pi-1')).toContainText('потребность 600')
 
   // Зеркальный вид: сырьё → продукция, у строки — расход по месяцам.

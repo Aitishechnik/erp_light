@@ -221,6 +221,7 @@ export function SearchSelect({
         autoComplete="off"
         spellCheck={false}
         placeholder={placeholder}
+        title={selected?.label ?? undefined}
         value={query}
         disabled={disabled}
         onFocus={() => {
@@ -274,7 +275,7 @@ export function SearchSelect({
               className={`search-select-menu${wide ? ' wide' : ''}`}
               role="listbox"
               id={listId}
-              aria-label={label}
+              aria-label={`${label}: варианты`}
               style={{
                 left: placement.left,
                 top: placement.top,

@@ -116,6 +116,7 @@ function plan(overrides: Partial<PurchasePlan> = {}): PurchasePlan {
         country_name: 'Таиланд',
         delivery_days: 90,
         quantity: '30.000',
+        norm: '0.1',
         price_rub: '500.00',
         notes: null,
         fact_quantity: '10.000',
@@ -212,7 +213,7 @@ describe('PurchasePlanPage', () => {
     expect(screen.getByTestId('position-FIN-1')).toHaveTextContent('300')
     expect(screen.getByTestId('position-FIN-1')).toHaveTextContent('FIN-1 · Смесь ореховая')
     expect(screen.getByTestId('position-FIN-1')).toHaveTextContent('разложено')
-    expect(await screen.findByLabelText('Количество FIN-1 1')).toHaveValue('30')
+    expect(await screen.findByTestId('quantity-item-1')).toHaveTextContent('30')
     expect(screen.getByTestId('purchase-plan-card')).toHaveTextContent(/15\s*000,00/)
     // Приход 10 кг из 30 виден по покрытию: январь закрыт.
     // График по умолчанию — одна строка «ближайший заказ», январь уже перекрыт приходом.
@@ -242,9 +243,12 @@ describe('PurchasePlanPage', () => {
     expect(screen.getByRole('button', { name: 'Скрыть таблицу' })).toBeInTheDocument()
 
     await user.click(screen.getByRole('button', { name: 'Добавить сырьё FIN-1' }))
-    await user.selectOptions(screen.getByLabelText('Сырьё FIN-1 2'), 'raw-2')
+    const rawField = screen.getByLabelText('Сырьё FIN-1 2')
+    await user.click(rawField)
+    await user.type(rawField, 'RAW-2')
+    await user.click(await screen.findByRole('option', { name: /RAW-2/ }))
     await user.selectOptions(screen.getByLabelText('Страна FIN-1 2'), 'cn-1')
-    await user.type(screen.getByLabelText('Количество FIN-1 2'), '12,5')
+    await user.type(screen.getByLabelText('Коэффициент FIN-1 2'), '0,05')
     await user.type(screen.getByLabelText('Цена FIN-1 2'), '300.25')
 
     await user.click(screen.getByRole('button', { name: 'Сохранить' }))
@@ -256,31 +260,53 @@ describe('PurchasePlanPage', () => {
     expect(sent).toContain('"sales_product_id":"fin-1"')
     expect(sent).toContain('"product_id":"raw-2"')
     expect(sent).toContain('"country_id":"cn-1"')
-    expect(sent).toContain('"quantity":"12.5"')
+    expect(sent).toContain('"quantity":"15"')
+    expect(sent).toContain('"norm":"0.05"')
     expect(sent).toContain('"price_rub":"300.25"')
     // Сохранённая строка уходит со своим id — ссылки поступлений не теряются.
     expect(sent).toContain('"id":"item-1"')
   })
 
-  it('норма расхода сохраняется и даёт потребность с запасом или дефицитом', async () => {
+  it('поиск сырья не теряет выбранное, пока не выбран другой вариант', async () => {
+    const user = userEvent.setup()
+    mockApi(routes())
+    render(<PurchasePlanPage user={DIRECTOR} />)
+
+    const field = await screen.findByLabelText('Сырьё FIN-1 1')
+    await waitFor(() => expect(field).toHaveValue('RAW-1 · Орех грецкий, вес'))
+    await user.click(field)
+    await user.type(field, 'кокос')
+    await user.tab()
+
+    // Пока вариант не выбран, строка остаётся со своим сырьём.
+    expect(field).toHaveValue('RAW-1 · Орех грецкий, вес')
+  })
+
+  it('коэффициент даёт количество, потребность и сумму строки', async () => {
     const user = userEvent.setup()
     mockApi(routes([plan()], { 'PUT /api/v1/purchase-plans/plan-1/items': { body: plan() } }))
     render(<PurchasePlanPage user={DIRECTOR} />)
 
-    const norm = await screen.findByLabelText('Норма FIN-1 1')
-    await user.type(norm, '1.5')
-    expect(await screen.findByTestId('need-item-1')).toHaveTextContent('потребность 450')
-    expect(screen.getByTestId('need-item-1')).toHaveTextContent('дефицит 420')
+    const coefficient = await screen.findByLabelText('Коэффициент FIN-1 1')
+    await user.clear(coefficient)
+    await user.type(coefficient, '1.5')
 
-    const quantity = screen.getByLabelText('Количество FIN-1 1')
-    await user.clear(quantity)
-    await user.type(quantity, '470')
-    expect(screen.getByTestId('need-item-1')).toHaveTextContent('запас 20')
+    // Итог позиции 300 × 1,5 = 450 кг. Количество не вводят руками.
+    expect(await screen.findByTestId('quantity-item-1')).toHaveTextContent('450')
+    expect(screen.getByTestId('need-item-1')).toHaveTextContent('потребность 450')
+    // План закупки равен потребности, поэтому «запас 0» не показываем.
+    expect(screen.getByTestId('need-item-1')).not.toHaveTextContent('дефицит')
+    expect(screen.getByTestId('need-item-1')).not.toHaveTextContent('запас')
+    expect(screen.queryByLabelText('Количество FIN-1 1')).not.toBeInTheDocument()
+    // Сумма — цена × расчётное количество: 500 × 450.
+    expect(screen.getByTestId('purchase-plan-card')).toHaveTextContent(/225\s*000,00/)
 
     await user.click(screen.getByRole('button', { name: 'Сохранить' }))
     await waitFor(() => {
       expect(putBodies().some((body) => body.includes('"norm":"1.5"'))).toBe(true)
     })
+    const sent = putBodies().find((body) => body.includes('"items"'))
+    expect(sent).toContain('"quantity":"450"')
   })
 
   it('покрытие считает потребность по норме, а не по годовому количеству', async () => {
@@ -288,7 +314,9 @@ describe('PurchasePlanPage', () => {
     mockApi(routes([plan({ items: [planItem({ fact_months: [] })] })]))
     render(<PurchasePlanPage user={DIRECTOR} />)
 
-    await user.type(await screen.findByLabelText('Норма FIN-1 1'), '1.5')
+    const coefficient = await screen.findByLabelText('Коэффициент FIN-1 1')
+    await user.clear(coefficient)
+    await user.type(coefficient, '1.5')
     await user.click(screen.getByRole('button', { name: 'Показать таблицей' }))
     const detail = await screen.findByTestId('schedule-table')
     // Потребность месяца по норме: январь 100 × 1,5 = 150, февраль 200 × 1,5 = 300.
@@ -326,13 +354,21 @@ describe('PurchasePlanPage', () => {
     expect(rest).toHaveTextContent('30')
   })
 
-  it('без нормы строка считается по-старому и не показывает потребность', async () => {
-    mockApi(routes())
+  it('без коэффициента количество не считается и строку не сохранить', async () => {
+    const user = userEvent.setup()
+    const baseItem = plan().items[0]
+    if (!baseItem) throw new Error('в плане нет строки')
+    mockApi(routes([plan({ items: [{ ...baseItem, norm: null }] })]))
     render(<PurchasePlanPage user={DIRECTOR} />)
 
     await screen.findByTestId('purchase-row-item-1')
     expect(screen.queryByTestId('need-item-1')).toBeNull()
-    expect(screen.getByTestId('purchase-row-item-1')).toHaveTextContent('норма не задана')
+    expect(screen.getByTestId('purchase-row-item-1')).toHaveTextContent('коэффициент не задан')
+    expect(screen.getByTestId('quantity-item-1')).toHaveTextContent('—')
+
+    await user.click(screen.getByRole('button', { name: 'Сохранить' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('укажите коэффициент')
+    expect(putBodies()).toHaveLength(0)
   })
 
   it('показывает историю изменений: было → стало', async () => {
@@ -530,7 +566,7 @@ describe('PurchasePlanPage', () => {
 
     await screen.findByTestId('purchase-row-item-1')
     const table = screen.getByTestId('purchase-table')
-    expect(screen.getByLabelText('Количество FIN-1 1')).toHaveValue('30')
+    expect(screen.getByTestId('quantity-item-1')).toHaveTextContent('30')
     expect(table).toHaveTextContent('Потребность закрыта до конца года')
     expect(table).toHaveTextContent('излишек после февраль 2026 — 12 кг, переносим на 2027 год')
   })
@@ -559,7 +595,7 @@ describe('PurchasePlanPage', () => {
               id: 'item-2',
               sales_product_id: 'fin-2',
               sales_product_name: 'Финики',
-              quantity: '15.000',
+              norm: '0.3',
               fact_quantity: '0',
               fact_months: [],
             }),
@@ -602,7 +638,6 @@ describe('PurchasePlanPage', () => {
           items: [
             planItem({
               id: 'item-1',
-              quantity: '10.000',
               fact_quantity: '20.000',
               fact_months: [{ month: 1, quantity: '20.000' }],
             }),
@@ -610,7 +645,6 @@ describe('PurchasePlanPage', () => {
               id: 'item-2',
               sales_product_id: 'fin-2',
               sales_product_name: 'Финики',
-              quantity: '10.000',
               fact_quantity: '0',
               fact_months: [],
             }),
@@ -674,7 +708,7 @@ describe('PurchasePlanPage', () => {
               product_id: 'raw-2',
               product_code: 'RAW-2',
               product_name: 'Кокосовая стружка',
-              quantity: '15.000',
+              norm: '0.05',
               fact_quantity: '12.000',
               fact_months: [{ month: 1, quantity: '12.000' }],
             }),
@@ -778,7 +812,7 @@ describe('PurchasePlanPage', () => {
     expect(await screen.findByTestId('purchase-status')).toHaveTextContent('Черновик')
     expect(screen.getByRole('button', { name: 'Сохранить' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Добавить сырьё FIN-1' })).toBeInTheDocument()
-    expect(await screen.findByLabelText('Количество FIN-1 1')).toBeInTheDocument()
+    expect(await screen.findByTestId('quantity-item-1')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Удалить' })).toBeInTheDocument()
   })
 
@@ -897,13 +931,13 @@ describe('PurchasePlanPage', () => {
     )
     render(<PurchasePlanPage user={DIRECTOR} />)
 
-    const quantity = await screen.findByLabelText('Количество FIN-1 1')
-    await user.clear(quantity)
-    await user.type(quantity, '35')
+    const coefficient = await screen.findByLabelText('Коэффициент FIN-1 1')
+    await user.clear(coefficient)
+    await user.type(coefficient, '0.2')
     await user.click(screen.getByRole('button', { name: 'Отправить на согласование' }))
 
     await waitFor(() => {
-      expect(putBodies().some((body) => body.includes('"quantity":"35"'))).toBe(true)
+      expect(putBodies().some((body) => body.includes('"quantity":"60"'))).toBe(true)
       expect(calls().some((url) => url.endsWith('/submit'))).toBe(true)
     })
   })
@@ -917,7 +951,7 @@ describe('PurchasePlanPage', () => {
     render(<PurchasePlanPage user={DIRECTOR} />)
 
     await screen.findByTestId('purchase-status')
-    await screen.findByLabelText('Количество FIN-1 1')
+    await screen.findByTestId('quantity-item-1')
     await user.click(screen.getByRole('button', { name: 'Отправить на согласование' }))
     expect(await screen.findByRole('alert')).toHaveTextContent('Укажите цену у всех строк')
   })
@@ -948,6 +982,6 @@ describe('PurchasePlanPage', () => {
     await user.click(screen.getByTestId('view-plan'))
     expect(screen.getByTestId('purchase-table')).toBeInTheDocument()
     expect(screen.queryByTestId('consumption-view')).toBeNull()
-    expect(screen.getByLabelText('Норма FIN-1 1')).toHaveValue('1.5')
+    expect(screen.getByLabelText('Коэффициент FIN-1 1')).toHaveValue('1,5')
   })
 })

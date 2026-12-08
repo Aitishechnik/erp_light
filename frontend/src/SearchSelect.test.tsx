@@ -79,7 +79,7 @@ describe('SearchSelect', () => {
     render(<Harness />)
 
     await user.click(screen.getByLabelText('Клиент'))
-    const list = screen.getByRole('listbox', { name: 'Клиент' })
+    const list = screen.getByRole('listbox', { name: 'Клиент: варианты' })
 
     expect(list.parentElement).toBe(document.body)
     expect(list.closest('.search-select')).toBeNull()

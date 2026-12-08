@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useState } from 'react'
+import { Fragment, useCallback, useEffect, useMemo, useState } from 'react'
 import {
   acknowledgePurchasePlanSource,
   approvePurchasePlan,
@@ -31,6 +31,7 @@ import {
 import { PageHelp } from './PageHelp'
 import { PurchaseConsumptionView } from './PurchaseConsumptionView'
 import { PurchasePlanHistory } from './PurchasePlanHistory'
+import { SearchSelect, type SearchSelectOption } from './SearchSelect'
 
 const QTY_PATTERN = /^\d+(?:[.,]\d{1,3})?$/
 const NORM_PATTERN = /^\d+(?:[.,]\d{1,4})?$/
@@ -47,6 +48,23 @@ function trimZeros(raw: string): string {
 
 function toMilli(raw: string): number {
   return Math.round(Number(normalize(raw)) * 1000)
+}
+
+/**
+ * Количество строки: итог позиции × коэффициент.
+ *
+ * Закупщик вводит только коэффициент (сколько сырья нужно на единицу
+ * продукции), количество считается само — и у основного сырья, и у
+ * альтернативы, у каждой свой коэффициент. Округляем до трёх знаков:
+ * больше сервер всё равно не хранит.
+ */
+function quantityFor(position: PurchasePlanPosition | undefined, norm: string): string {
+  const coefficient = Number(normalize(norm))
+  const total = Number(normalize(position?.total ?? ''))
+  if (!Number.isFinite(coefficient) || coefficient <= 0) return ''
+  if (!Number.isFinite(total) || total <= 0) return ''
+  const value = Math.round(total * coefficient * 1000) / 1000
+  return value > 0 ? trimZeros(value.toFixed(3)) : ''
 }
 
 function monthShort(month: number): string {
@@ -628,28 +646,36 @@ function ScheduleView({
 }
 
 function draftsFromPlan(plan: PurchasePlan): DraftRow[] {
-  return plan.items.map((item) => ({
-    key: item.id,
-    id: item.id,
-    alternativeOfId: item.alternative_of_id,
-    salesProductId: item.sales_product_id,
-    productId: item.product_id,
-    productCode: item.product_code,
-    productName: item.product_name,
-    countryId: item.country_id,
-    countryName: item.country_name,
-    deliveryDays: item.delivery_days,
-    quantity: trimZeros(item.quantity),
-    norm: item.norm === null || item.norm === undefined ? '' : trimZeros(item.norm),
-    priceRub: item.price_rub === null ? '' : trimZeros(item.price_rub),
-    notes: item.notes ?? '',
-    unit: item.unit,
-    factQuantity: item.fact_quantity,
-    factShare: item.fact_share,
-    factMonths: item.fact_months ?? [],
-    carryover: item.carryover ?? '0',
-    carryoverMonth: item.carryover_month ?? null,
-  }))
+  const positions = new Map(plan.positions.map((position) => [position.product_id, position]))
+  return plan.items.map((item) => {
+    // В интерфейсе коэффициент показываем с запятой, как остальные числа.
+    const norm =
+      item.norm === null || item.norm === undefined ? '' : trimZeros(item.norm).replace('.', ',')
+    const position = positions.get(item.sales_product_id)
+    return {
+      key: item.id,
+      id: item.id,
+      alternativeOfId: item.alternative_of_id,
+      salesProductId: item.sales_product_id,
+      productId: item.product_id,
+      productCode: item.product_code,
+      productName: item.product_name,
+      countryId: item.country_id,
+      countryName: item.country_name,
+      deliveryDays: item.delivery_days,
+      // Количество не храним как ввод: оно всегда пересчитывается от нормы.
+      quantity: quantityFor(position, norm),
+      norm,
+      priceRub: item.price_rub === null ? '' : trimZeros(item.price_rub),
+      notes: item.notes ?? '',
+      unit: item.unit,
+      factQuantity: item.fact_quantity,
+      factShare: item.fact_share,
+      factMonths: item.fact_months ?? [],
+      carryover: item.carryover ?? '0',
+      carryoverMonth: item.carryover_month ?? null,
+    }
+  })
 }
 
 function changeLabel(change: PurchasePlanChange): string {
@@ -753,6 +779,17 @@ export function PurchasePlanPage({ user, focus }: { user: SessionUser; focus?: s
   const [showChanges, setShowChanges] = useState(false)
   const [flashId, setFlashId] = useState<string | null>(null)
 
+  // Сырьё ищем по коду и названию, а не листаем выпадающий список из 1С.
+  const productOptions = useMemo<SearchSelectOption[]>(
+    () =>
+      products.map((product) => ({
+        value: product.id,
+        label: `${product.code} · ${product.name}`,
+        keywords: `${product.code} ${product.name} ${product.unit}`,
+      })),
+    [products],
+  )
+
   const plan = plans.find((row) => row.year === year) ?? null
   const isEditor = can(user, 'purchase_plan', 'edit')
   const isPurchaser = isEditor
@@ -809,7 +846,19 @@ export function PurchasePlanPage({ user, focus }: { user: SessionUser; focus?: s
   }
 
   const updateRow = (key: string, patch: Partial<DraftRow>) => {
-    setDrafts((current) => current.map((row) => (row.key === key ? { ...row, ...patch } : row)))
+    setDrafts((current) =>
+      current.map((row) => {
+        if (row.key !== key) return row
+        const next = { ...row, ...patch }
+        // Меняется коэффициент — пересчитывается количество. Другие поля
+        // количество не трогают: ввести его руками нельзя.
+        if (patch.norm !== undefined) {
+          const position = plan?.positions.find((item) => item.product_id === row.salesProductId)
+          next.quantity = quantityFor(position, next.norm)
+        }
+        return next
+      }),
+    )
   }
 
   const removeRow = (key: string) => {
@@ -888,14 +937,18 @@ export function PurchasePlanPage({ user, focus }: { user: SessionUser; focus?: s
         setError(`Строка ${index + 1}: выберите страну — от неё зависит срок доставки`)
         return null
       }
-      const quantity = normalize(row.quantity)
-      if (!QTY_PATTERN.test(quantity) || Number(quantity) <= 0) {
-        setError(`Строка ${index + 1}: количество — число больше нуля`)
+      const norm = normalize(row.norm)
+      if (norm === '' || !NORM_PATTERN.test(norm) || Number(norm) <= 0) {
+        setError(
+          `Строка ${index + 1}: укажите коэффициент — количество считается как итог позиции × коэффициент`,
+        )
         return null
       }
-      const norm = normalize(row.norm)
-      if (norm !== '' && (!NORM_PATTERN.test(norm) || Number(norm) <= 0)) {
-        setError(`Строка ${index + 1}: норма — число больше нуля (до 4 знаков)`)
+      const quantity = normalize(row.quantity)
+      if (!QTY_PATTERN.test(quantity) || Number(quantity) <= 0) {
+        setError(
+          `Строка ${index + 1}: количество не посчиталось — проверьте коэффициент и итог позиции`,
+        )
         return null
       }
       const price = normalize(row.priceRub)
@@ -973,7 +1026,9 @@ export function PurchasePlanPage({ user, focus }: { user: SessionUser; focus?: s
         <PageHelp>
           <p>
             Годовой план строится из финально согласованного годового плана продаж. Позиция
-            раскладывается на сырьё вручную: страна задаёт срок доставки, по нему считается месяц
+            раскладывается на сырьё: закупщик указывает сырьё, страну и коэффициент — сколько сырья
+            нужно на единицу продукции. Количество считается само: итог позиции × коэффициент, у
+            альтернативы свой коэффициент. Страна задаёт срок доставки, по нему считается месяц
             заказа. Утверждает исполнительный директор.
           </p>
           {view === 'consumption' ? (
@@ -1304,8 +1359,19 @@ export function PurchasePlanPage({ user, focus }: { user: SessionUser; focus?: s
                     <tr>
                       <th scope="col">Сырьё</th>
                       <th scope="col">Страна</th>
-                      <th scope="col" className="num">
-                        Кол-во (год)
+                      <th
+                        scope="col"
+                        className="num"
+                        title="Коэффициент: единиц сырья на единицу позиции"
+                      >
+                        Коэф.
+                      </th>
+                      <th
+                        scope="col"
+                        className="num"
+                        title="Количество за год: итог позиции × коэффициент"
+                      >
+                        Кол-во
                       </th>
                       <th scope="col" className="num">
                         Цена, ₽
@@ -1334,7 +1400,7 @@ export function PurchasePlanPage({ user, focus }: { user: SessionUser; focus?: s
                           id={`position-${position.product_id}`}
                           data-testid={`position-${position.code}`}
                         >
-                          <td colSpan={7}>
+                          <td colSpan={8}>
                             <div className="need-head">
                               <span
                                 className="need-total"
@@ -1383,7 +1449,7 @@ export function PurchasePlanPage({ user, focus }: { user: SessionUser; focus?: s
                         </tr>
                         {rows.length === 0 ? (
                           <tr>
-                            <td colSpan={7} className="hint" data-testid={`empty-${position.code}`}>
+                            <td colSpan={8} className="hint" data-testid={`empty-${position.code}`}>
                               Сырьё не добавлено.
                             </td>
                           </tr>
@@ -1432,7 +1498,7 @@ export function PurchasePlanPage({ user, focus }: { user: SessionUser; focus?: s
                               (scheduleMode === 'quarters' || expanded)
                             const wideRow = showWide ? (
                               <tr className="schedule-wide">
-                                <td colSpan={7}>
+                                <td colSpan={8}>
                                   {scheduleMode === 'quarters' ? (
                                     <>
                                       <div className="sched-wide-head">
@@ -1475,36 +1541,37 @@ export function PurchasePlanPage({ user, focus }: { user: SessionUser; focus?: s
                                 >
                                   <td>
                                     {canEdit ? (
-                                      <select
-                                        className="plan-select"
-                                        aria-label={`Сырьё ${label}`}
-                                        title={row.productName || undefined}
+                                      <SearchSelect
+                                        label={`Сырьё ${label}`}
                                         value={row.productId}
-                                        onChange={(event) => {
-                                          const chosen = products.find(
-                                            (item) => item.id === event.target.value,
-                                          )
+                                        options={
+                                          row.productId &&
+                                          !products.some((item) => item.id === row.productId)
+                                            ? [
+                                                ...productOptions,
+                                                {
+                                                  value: row.productId,
+                                                  label: `${row.productCode} · ${row.productName} (отключено)`,
+                                                },
+                                              ]
+                                            : productOptions
+                                        }
+                                        placeholder="Код или название"
+                                        emptyText="Сырьё не найдено"
+                                        wide
+                                        onChange={(value) => {
+                                          // Пока человек печатает, поиск сообщает пустое
+                                          // значение: старое сырьё строки не теряем.
+                                          if (value === '') return
+                                          const chosen = products.find((item) => item.id === value)
                                           updateRow(row.key, {
-                                            productId: event.target.value,
+                                            productId: value,
                                             productCode: chosen?.code ?? '',
                                             productName: chosen?.name ?? '',
                                             unit: chosen?.unit ?? '',
                                           })
                                         }}
-                                      >
-                                        <option value="">— сырьё —</option>
-                                        {row.productId &&
-                                        !products.some((item) => item.id === row.productId) ? (
-                                          <option value={row.productId}>
-                                            {row.productName} (отключён)
-                                          </option>
-                                        ) : null}
-                                        {products.map((product) => (
-                                          <option key={product.id} value={product.id}>
-                                            {product.code} · {product.name} ({product.unit})
-                                          </option>
-                                        ))}
-                                      </select>
+                                      />
                                     ) : (
                                       row.productName
                                     )}
@@ -1530,33 +1597,40 @@ export function PurchasePlanPage({ user, focus }: { user: SessionUser; focus?: s
                                   </td>
                                   <td>
                                     {canEdit ? (
-                                      <select
-                                        aria-label={`Страна ${label}`}
-                                        value={row.countryId}
-                                        onChange={(event) => {
-                                          const chosen = countries.find(
-                                            (item) => item.id === event.target.value,
-                                          )
-                                          updateRow(row.key, {
-                                            countryId: event.target.value,
-                                            countryName: chosen?.name ?? '',
-                                            deliveryDays: chosen?.delivery_days ?? 30,
-                                          })
-                                        }}
-                                      >
-                                        <option value="">— страна —</option>
-                                        {row.countryId &&
-                                        !countries.some((item) => item.id === row.countryId) ? (
-                                          <option value={row.countryId}>
-                                            {row.countryName} (отключена)
-                                          </option>
+                                      <>
+                                        <select
+                                          aria-label={`Страна ${label}`}
+                                          value={row.countryId}
+                                          onChange={(event) => {
+                                            const chosen = countries.find(
+                                              (item) => item.id === event.target.value,
+                                            )
+                                            updateRow(row.key, {
+                                              countryId: event.target.value,
+                                              countryName: chosen?.name ?? '',
+                                              deliveryDays: chosen?.delivery_days ?? 30,
+                                            })
+                                          }}
+                                        >
+                                          <option value="">— страна —</option>
+                                          {row.countryId &&
+                                          !countries.some((item) => item.id === row.countryId) ? (
+                                            <option value={row.countryId}>
+                                              {row.countryName} (отключена)
+                                            </option>
+                                          ) : null}
+                                          {countries.map((item) => (
+                                            <option key={item.id} value={item.id}>
+                                              {item.name}
+                                            </option>
+                                          ))}
+                                        </select>
+                                        {row.deliveryDays ? (
+                                          <span className="country-days">
+                                            {row.deliveryDays} дн
+                                          </span>
                                         ) : null}
-                                        {countries.map((item) => (
-                                          <option key={item.id} value={item.id}>
-                                            {item.name} · {item.delivery_days} дн
-                                          </option>
-                                        ))}
-                                      </select>
+                                      </>
                                     ) : (
                                       <>
                                         {row.countryName || '—'}
@@ -1568,35 +1642,41 @@ export function PurchasePlanPage({ user, focus }: { user: SessionUser; focus?: s
                                   </td>
                                   <td className="num">
                                     {canEdit ? (
-                                      <>
-                                        <input
-                                          className="cell"
-                                          aria-label={`Количество ${label}`}
-                                          value={row.quantity}
-                                          onChange={(event) =>
-                                            updateRow(row.key, { quantity: event.target.value })
-                                          }
-                                        />
-                                        <input
-                                          className="cell norm-cell"
-                                          aria-label={`Норма ${label}`}
-                                          placeholder="норма"
-                                          title="Норма расхода: единиц сырья на единицу позиции плана продаж"
-                                          value={row.norm}
-                                          onChange={(event) =>
-                                            updateRow(row.key, { norm: event.target.value })
-                                          }
-                                        />
-                                      </>
+                                      <input
+                                        className="cell coef-cell"
+                                        aria-label={`Коэффициент ${label}`}
+                                        inputMode="decimal"
+                                        placeholder="коэф."
+                                        title="Коэффициент: единиц сырья на единицу позиции плана продаж. Количество считается автоматически — итог позиции × коэффициент"
+                                        value={row.norm}
+                                        onChange={(event) =>
+                                          updateRow(row.key, { norm: event.target.value })
+                                        }
+                                      />
+                                    ) : row.norm ? (
+                                      formatQuantity(row.norm)
                                     ) : (
-                                      <>
+                                      <span className="need-missing">—</span>
+                                    )}
+                                  </td>
+                                  <td className="num" data-testid={`quantity-${row.key}`}>
+                                    {row.quantity ? (
+                                      <span
+                                        className="qty-read"
+                                        title="Итог позиции × коэффициент. Меняется вместе с коэффициентом"
+                                      >
                                         {formatQuantity(row.quantity)}
-                                        {row.norm ? (
-                                          <span className="norm-inline">
-                                            норма {formatQuantity(row.norm)}
-                                          </span>
+                                        {row.unit ? (
+                                          <span className="unit"> {row.unit}</span>
                                         ) : null}
-                                      </>
+                                      </span>
+                                    ) : (
+                                      <span
+                                        className="need-missing"
+                                        title="Задайте коэффициент — количество посчитается"
+                                      >
+                                        —
+                                      </span>
                                     )}
                                   </td>
                                   <td className="num">
@@ -1639,11 +1719,15 @@ export function PurchasePlanPage({ user, focus }: { user: SessionUser; focus?: s
                                             data-testid={`need-${row.key}`}
                                           >
                                             потребность {formatQuantity(needTotal.toFixed(3))}{' '}
-                                            {row.unit || 'ед.'} · {gap >= 0 ? 'запас' : 'дефицит'}{' '}
-                                            {formatQuantity(Math.abs(gap).toFixed(3))}
+                                            {row.unit || 'ед.'}
+                                            {Math.abs(gap) >= 0.0005
+                                              ? ` · ${gap > 0 ? 'запас' : 'дефицит'} ${formatQuantity(
+                                                  Math.abs(gap).toFixed(3),
+                                                )}`
+                                              : ''}
                                           </span>
                                         ) : (
-                                          <span className="hint">норма не задана</span>
+                                          <span className="hint">коэффициент не задан</span>
                                         )}
                                         <span className="alt-note">
                                           закрывает потребность основной строки, когда основного
@@ -1658,11 +1742,15 @@ export function PurchasePlanPage({ user, focus }: { user: SessionUser; focus?: s
                                             data-testid={`need-${row.key}`}
                                           >
                                             потребность {formatQuantity(needTotal.toFixed(3))}{' '}
-                                            {row.unit || 'ед.'} · {gap >= 0 ? 'запас' : 'дефицит'}{' '}
-                                            {formatQuantity(Math.abs(gap).toFixed(3))}
+                                            {row.unit || 'ед.'}
+                                            {Math.abs(gap) >= 0.0005
+                                              ? ` · ${gap > 0 ? 'запас' : 'дефицит'} ${formatQuantity(
+                                                  Math.abs(gap).toFixed(3),
+                                                )}`
+                                              : ''}
                                           </span>
                                         ) : (
-                                          <span className="hint">норма не задана</span>
+                                          <span className="hint">коэффициент не задан</span>
                                         )}
                                         {Number(row.carryover) > 0 && row.carryoverMonth ? (
                                           <span

@@ -2775,31 +2775,24 @@ button.primary:disabled,
   white-space: normal;
 }
 
-/* Норма в режиме чтения — отдельной строкой: в колонке количества она не
-   влезает в одну строку и раньше наезжала на цену соседней колонки. */
-.purchase-table .plan-grid td.num .norm-inline {
-  display: block;
-  margin-top: 0.15rem;
-  font-size: 0.72rem;
-  font-weight: 400;
-  color: var(--muted);
-  white-space: normal;
+/* План закупок: поле коэффициента не шире своей колонки. */
+.purchase-table input.coef-cell {
+  width: 100%;
+  font-size: 0.8rem;
 }
 
-/* План закупок: норма расхода — второе поле в колонке количества. */
-.purchase-table input.norm-cell {
-  width: 7rem;
-  margin-top: 0.2rem;
-  font-size: 0.72rem;
-  color: var(--muted);
+/* Количество — расчётное значение: не поле, а число с единицей. */
+.purchase-table .qty-read {
+  font-variant-numeric: tabular-nums;
 }
 
-.purchase-table input.norm-cell:focus {
-  color: var(--text);
+.purchase-table .qty-read .unit {
+  color: var(--muted);
+  font-size: 0.8rem;
 }
 
 .purchase-table input.cell {
-  width: 4.6rem;
+  width: 100%;
 }
 
 .purchase-table td:first-child .unit {
@@ -3067,6 +3060,21 @@ button.primary:disabled,
   min-width: 0;
 }
 
+/* Поиск сырья в строке: поле занимает колонку целиком, список — во весь экран. */
+.purchase-table .search-select {
+  width: 100%;
+  min-width: 0;
+}
+
+/* Срок доставки страны — второй строкой: в узкой колонке полное название
+   «Узбекистан · 30 дн» не влезает в select и обрезается. */
+.purchase-table .country-days {
+  display: block;
+  margin-top: 2px;
+  color: var(--muted);
+  font-size: 0.72rem;
+}
+
 .row-remove {
   width: 24px;
   height: 24px;
@@ -3231,6 +3239,8 @@ button.primary:disabled,
 .plan-grid {
   table-layout: fixed;
   overflow-wrap: anywhere;
+  /* Ниже этой ширины таблица не сжимается в кашу — включается прокрутка. */
+  min-width: 880px;
 }
 
 .purchase-table .plan-grid td {
@@ -3243,33 +3253,35 @@ button.primary:disabled,
 }
 
 .plan-grid th:nth-child(1) {
-  width: 20%;
+  width: 24%;
 }
 
 .plan-grid th:nth-child(2) {
-  width: 10%;
+  width: 14%;
 }
 
+/* Коэффициент — узкое числовое поле, отдельная колонка со своим заголовком. */
 .plan-grid th:nth-child(3) {
-  width: 10%;
+  width: 7%;
 }
 
+/* Количество только для чтения: считается как итог позиции × коэффициент. */
 .plan-grid th:nth-child(4) {
-  width: 9%;
+  width: 8%;
 }
 
 .plan-grid th:nth-child(5) {
-  width: 12%;
+  width: 7%;
 }
 
 /* «График заказа» — самый широкий столбец: в нём сводка, приход по сырью и
    кнопка таблицы; колонка действий справа узкая, там только «×». */
 .plan-grid th:nth-child(6) {
-  width: 37%;
+  width: 10%;
 }
 
 .plan-grid th:nth-child(7) {
-  width: 4%;
+  width: 26%;
 }
 
 .plan-grid th:nth-child(8) {
@@ -3286,12 +3298,16 @@ button.primary:disabled,
 /* Заголовок числа может переноситься: «Кол-во (год)» и «Сумма, ₽» шире своей
    колонки и без переноса наезжали на соседний заголовок. */
 .purchase-table .plan-grid th.num {
-  white-space: normal;
+  white-space: nowrap;
+  font-size: 0.76rem;
   font-variant-numeric: tabular-nums;
+  text-align: right;
 }
 
-.purchase-table .plan-grid td:first-child select {
-  max-width: 100%;
+.purchase-table .plan-grid td select {
+  width: 100%;
+  min-width: 0;
+  font-size: 0.8rem;
 }
 
 /* В режиме чтения значения — обычным тёмным текстом, действия не «призраки». */
@@ -6465,7 +6481,8 @@ button.mini.danger {
 .search-select input {
   width: 100%;
   min-width: 0;
-  padding-right: 1.4rem;
+  padding-right: 1.7rem;
+  text-overflow: ellipsis;
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20' fill='none' stroke='%237b8199' stroke-width='2'%3E%3Ccircle cx='8.5' cy='8.5' r='5.5'/%3E%3Cpath d='m13 13 4 4'/%3E%3C/svg%3E");
   background-repeat: no-repeat;
   background-position: right 0.45rem center;
