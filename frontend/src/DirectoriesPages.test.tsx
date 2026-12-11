@@ -83,7 +83,7 @@ const KINDS: ImportKind[] = [
     kind: 'nomenclature',
     title: 'Номенклатура',
     entity: 'products',
-    columns: ['Код', 'Полное наименование', 'Базовая единица измерения', 'Вид номенклатуры'],
+    columns: ['Код', 'Наименование', 'Базовая единица измерения', 'Вид номенклатуры'],
     roles: DIRECTORY_ROLES,
     note: null,
   },
@@ -416,7 +416,7 @@ describe('ImportsPage', () => {
 
     expect(await screen.findByTestId('import-card-customers')).toHaveTextContent('Покупатели')
     expect(screen.getByTestId('import-card-nomenclature')).toHaveTextContent(
-      'Код, Полное наименование, Базовая единица измерения, Вид номенклатуры',
+      'Код, Наименование, Базовая единица измерения, Вид номенклатуры',
     )
     // Менеджеру по продажам импортные поступления недоступны.
     expect(screen.queryByTestId('import-card-import_receipts')).toBeNull()

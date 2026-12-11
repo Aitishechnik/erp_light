@@ -15,7 +15,6 @@ XLSX_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 NOMENCLATURE_HEADER = (
     "Код",
     "Наименование",
-    "Полное наименование",
     "Базовая единица измерения",
     "Вид номенклатуры",
 )
@@ -49,7 +48,7 @@ def test_kinds_are_listed(client: TestClient) -> None:
     assert nomenclature["title"] == "Номенклатура"
     assert nomenclature["columns"] == [
         "Код",
-        "Полное наименование",
+        "Наименование",
         "Базовая единица измерения",
         "Вид номенклатуры",
     ]
@@ -120,72 +119,86 @@ def test_nomenclature_split_into_kinds_by_column(client: TestClient, login) -> N
     login("purchase")
     content = xlsx(
         NOMENCLATURE_HEADER,
-        (
-            "ТОВ1",
-            "Короткое имя",
-            "PAMU Арахис в кокосовой глазури 1кг",
-            "шт",
-            "Готовая продукция (43)",
-        ),
-        ("ТОВ2", "Антрацин 33", "", "кг", "Сырье (10.01)"),
-        (
-            "ТОВ3",
-            "Гофрокороб",
-            "Гофрокороб 250*160*100",
-            "шт",
-            "Тара и тарные материалы (10.04)",
-        ),
-        ("ТОВ1", "Дубль кода", "Дубль", "шт", "Готовая продукция (43)"),
+        ("ТОВ1", "Арахис в кокосовой глазури", "шт", "Готовая продукция (43)"),
+        ("ТОВ2", "Антрацин 33", "кг", "Сырье (10.01)"),
+        ("ТОВ3", "Гофрокороб", "шт", "Тара и тарные материалы (10.04)"),
+        ("ТОВ1", "Дубль кода", "шт", "Готовая продукция (43)"),
     )
     result = upload(client, "nomenclature", "Номенклатура.xlsx", content)
     assert result.status_code == 200, result.text
     body = result.json()
     assert body["rows_total"] == 4
-    # ТОВ2 без полного наименования пропущен, ТОВ1 второй раз — дубль.
-    assert body["rows_created"] == 2
-    assert body["rows_skipped"] == 2
+    # ТОВ1 второй раз — дубль; остальные разошлись по видам из колонки.
+    assert body["rows_created"] == 3
+    assert body["rows_skipped"] == 1
     assert body["rows_failed"] == 0
 
     finished = client.get("/api/v1/products", params={"kind": "finished"}).json()
-    assert [row["name"] for row in finished] == ["PAMU Арахис в кокосовой глазури 1кг"]
-    assert client.get("/api/v1/products", params={"kind": "raw"}).json() == []
+    assert [row["name"] for row in finished] == ["Арахис в кокосовой глазури"]
+    raw = client.get("/api/v1/products", params={"kind": "raw"}).json()
+    assert [row["name"] for row in raw] == ["Антрацин 33"]
     material = client.get("/api/v1/products", params={"kind": "material"}).json()
-    assert material[0]["name"] == "Гофрокороб 250*160*100"
+    assert material[0]["name"] == "Гофрокороб"
     assert all(row["source"] == "1c" for row in finished + material)
 
 
-def test_rows_without_full_name_are_skipped(client: TestClient, login) -> None:
-    """В справочник попадают только строки с непустым «Полным наименованием»."""
+def test_rows_without_name_are_skipped(client: TestClient, login) -> None:
+    """В справочник попадают только строки с непустым «Наименованием»."""
     login("purchase")
-    first = xlsx(NOMENCLATURE_HEADER, ("ТОВ1", "Старое", "Полное имя", "кг", "Сырье (10.01)"))
+    first = xlsx(NOMENCLATURE_HEADER, ("ТОВ1", "Старое", "кг", "Сырье (10.01)"))
     assert upload(client, "nomenclature", "Номенклатура.xlsx", first).json()["rows_created"] == 1
 
     second = xlsx(
         NOMENCLATURE_HEADER,
-        ("ТОВ1", "Новое короткое", "", "кг", "Сырье (10.01)"),
-        ("ТОВ2", "Только короткое", "", "шт", "Сырье (10.01)"),
+        ("ТОВ1", "", "кг", "Сырье (10.01)"),
+        ("ТОВ2", "", "шт", "Сырье (10.01)"),
     )
     body = upload(client, "nomenclature", "Номенклатура.xlsx", second).json()
     assert body["rows_skipped"] == 2
     assert body["rows_created"] == 0
     assert body["rows_updated"] == 0
-    assert "без «Полное наименование»" in body["message"]
+    assert "без «Наименование»" in body["message"]
 
     # Существующая карточка не удалена и не переименована, новой позиции нет.
     products = client.get("/api/v1/products").json()
     assert [row["code"] for row in products] == ["ТОВ1"]
-    assert products[0]["name"] == "Полное имя"
+    assert products[0]["name"] == "Старое"
+
+
+def test_name_comes_from_short_column(client: TestClient, login) -> None:
+    """Имя — из «Наименования»; «Полное наименование» из файла не читается."""
+    login("purchase")
+    content = xlsx(
+        (
+            "Код",
+            "Наименование",
+            "Полное наименование",
+            "Базовая единица измерения",
+            "Вид номенклатуры",
+        ),
+        (
+            "ТОВ1",
+            "Финики",
+            "Финики сушёные королевские, 500 гр.",
+            "шт",
+            "Готовая продукция (43)",
+        ),
+    )
+    body = upload(client, "nomenclature", "Номенклатура.xlsx", content).json()
+    assert body["rows_created"] == 1
+    products = client.get("/api/v1/products").json()
+    assert [row["name"] for row in products] == ["Финики"]
 
 
 def test_repeat_load_updates_changed_fields(client: TestClient, login) -> None:
     """Тот же код не дублируется, а изменившиеся поля перезаписываются."""
     login("purchase")
-    first = xlsx(NOMENCLATURE_HEADER, ("ТОВ1", "Старое", "Старое имя", "кг", "Сырье (10.01)"))
+    first = xlsx(NOMENCLATURE_HEADER, ("ТОВ1", "Старое имя", "кг", "Сырье (10.01)"))
     assert upload(client, "nomenclature", "Номенклатура.xlsx", first).json()["rows_created"] == 1
 
     second = xlsx(
         NOMENCLATURE_HEADER,
-        ("ТОВ1", "Новое", "Новое имя", "шт", "Тара и тарные материалы (10.04)"),
+        ("ТОВ1", "Новое имя", "шт", "Тара и тарные материалы (10.04)"),
     )
     changed = upload(client, "nomenclature", "Номенклатура.xlsx", second).json()
     assert changed["rows_created"] == 0
@@ -207,11 +220,59 @@ def test_repeat_load_updates_changed_fields(client: TestClient, login) -> None:
     assert len(client.get("/api/v1/products").json()) == 1
 
 
+def test_rename_keeps_plan_rows(client: TestClient, login) -> None:
+    """Переименование из выгрузки обновляет карточку, а план остаётся на ней."""
+    login("sales")
+    first = xlsx(
+        NOMENCLATURE_HEADER,
+        ("ТОВ1", "Арахис в кокосовой глазури, вес, 1кг", "кг", "Готовая продукция (43)"),
+    )
+    assert upload(client, "nomenclature", "Номенклатура.xlsx", first).json()["rows_created"] == 1
+    upload(client, "customers", "Покупатели.xlsx", xlsx(("Наименование",), ("Ромашка",)))
+
+    created = client.post("/api/v1/sales-plans", json={"year": date.today().year + 1})
+    assert created.status_code == 201, created.text
+    plan_id = created.json()["id"]
+    product = client.get("/api/v1/products").json()[0]
+    customer = client.get("/api/v1/counterparties", params={"role": "customer"}).json()[0]
+    saved = client.put(
+        f"/api/v1/sales-plans/{plan_id}/items",
+        json={
+            "items": [
+                {
+                    "client_id": customer["id"],
+                    "product_id": product["id"],
+                    "month": 3,
+                    "quantity": "10",
+                }
+            ]
+        },
+    )
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["items"][0]["product_name"] == "Арахис в кокосовой глазури, вес, 1кг"
+
+    renamed = xlsx(
+        NOMENCLATURE_HEADER,
+        ("ТОВ1", "Арахис в глазури", "кг", "Готовая продукция (43)"),
+    )
+    body = upload(client, "nomenclature", "Номенклатура.xlsx", renamed).json()
+    assert body["rows_created"] == 0
+    assert body["rows_updated"] == 1
+    assert "Изменено 1 поз." in body["message"]
+
+    # Карточка та же (тот же id), изменилось только название.
+    products = client.get("/api/v1/products").json()
+    assert [(row["id"], row["name"]) for row in products] == [(product["id"], "Арахис в глазури")]
+    # Строка плана на месте: то же количество, новое название.
+    reloaded = client.get(f"/api/v1/sales-plans/{plan_id}").json()
+    assert reloaded["items"][0]["product_id"] == product["id"]
+    assert reloaded["items"][0]["product_name"] == "Арахис в глазури"
+    assert reloaded["items"][0]["quantity"] == "10.000"
+
+
 def test_missing_unit_is_filled_with_piece(client: TestClient, login) -> None:
     login("purchase")
-    content = xlsx(
-        NOMENCLATURE_HEADER, ("ТОВ9", "Финики", "Финики сушёные", "", "Готовая продукция (43)")
-    )
+    content = xlsx(NOMENCLATURE_HEADER, ("ТОВ9", "Финики сушёные", "", "Готовая продукция (43)"))
     body = upload(client, "nomenclature", "Номенклатура.xlsx", content).json()
     assert body["rows_created"] == 1
     assert "не заполнена единица" in body["message"]
@@ -224,14 +285,8 @@ def test_warehouse_goods_and_semi_finished_kinds(client: TestClient, login) -> N
     login("purchase")
     content = xlsx(
         NOMENCLATURE_HEADER,
-        (
-            "ТОВ1",
-            "Оливки",
-            "Оливки зелёные Delight Season, 400 гр.",
-            "шт",
-            "Товары на складах (41.01)",
-        ),
-        ("ТОВ2", "Арахис", "Арахис жареный (сплит), вес", "кг", "Полуфабрикат (21)"),
+        ("ТОВ1", "Оливки зелёные Delight Season, 400 гр.", "шт", "Товары на складах (41.01)"),
+        ("ТОВ2", "Арахис жареный (сплит), вес", "кг", "Полуфабрикат (21)"),
     )
     body = upload(client, "nomenclature", "Номенклатура.xlsx", content).json()
     assert body["rows_created"] == 2
@@ -247,8 +302,8 @@ def test_unknown_kind_value_is_reported(client: TestClient, login) -> None:
     login("purchase")
     content = xlsx(
         NOMENCLATURE_HEADER,
-        ("ТОВ1", "Запайщик", "Запайщик конвейерный", "шт", "Оборудование"),
-        ("ТОВ2", "Сахар", "Сахар песок", "кг", "Сырье (10.01)"),
+        ("ТОВ1", "Запайщик конвейерный", "шт", "Оборудование"),
+        ("ТОВ2", "Сахар песок", "кг", "Сырье (10.01)"),
     )
     body = upload(client, "nomenclature", "Номенклатура.xlsx", content).json()
     assert body["rows_failed"] == 1
@@ -262,14 +317,14 @@ def test_absent_positions_are_deleted(client: TestClient, login) -> None:
     login("purchase")
     both = xlsx(
         NOMENCLATURE_HEADER,
-        ("ТОВ1", "Остаётся", "Остаётся", "шт", "Готовая продукция (43)"),
-        ("ТОВ2", "Мусор", "Мусор", "шт", "Готовая продукция (43)"),
+        ("ТОВ1", "Остаётся", "шт", "Готовая продукция (43)"),
+        ("ТОВ2", "Мусор", "шт", "Готовая продукция (43)"),
     )
     assert upload(client, "nomenclature", "Номенклатура.xlsx", both).json()["rows_created"] == 2
 
     only_first = xlsx(
         NOMENCLATURE_HEADER,
-        ("ТОВ1", "Остаётся", "Остаётся", "шт", "Готовая продукция (43)"),
+        ("ТОВ1", "Остаётся", "шт", "Готовая продукция (43)"),
     )
     body = upload(client, "nomenclature", "Номенклатура.xlsx", only_first).json()
     assert body["rows_created"] == 0
@@ -283,7 +338,7 @@ def test_absent_positions_are_deleted(client: TestClient, login) -> None:
 def test_linked_positions_are_not_deleted(client: TestClient, login, db_session: Session) -> None:
     """Позицию, на которую ссылается партия, не удаляем — иначе поедет себестоимость."""
     login("purchase")
-    content = xlsx(NOMENCLATURE_HEADER, ("ТОВ1", "В партии", "В партии", "кг", "Сырье (10.01)"))
+    content = xlsx(NOMENCLATURE_HEADER, ("ТОВ1", "В партии", "кг", "Сырье (10.01)"))
     upload(client, "nomenclature", "Номенклатура.xlsx", content)
     product_id = client.get("/api/v1/products").json()[0]["id"]
 
@@ -293,7 +348,7 @@ def test_linked_positions_are_not_deleted(client: TestClient, login, db_session:
     db_session.add(BatchItem(batch_id=batch.id, product_id=uuid.UUID(product_id)))
     db_session.commit()
 
-    replacement = xlsx(NOMENCLATURE_HEADER, ("ТОВ2", "Новая", "Новая", "кг", "Сырье (10.01)"))
+    replacement = xlsx(NOMENCLATURE_HEADER, ("ТОВ2", "Новая", "кг", "Сырье (10.01)"))
     body = upload(client, "nomenclature", "Номенклатура.xlsx", replacement).json()
     assert "Оставлено 1" in body["message"]
 
@@ -305,13 +360,13 @@ def test_broken_rows_are_reported(client: TestClient, login) -> None:
     login("sales")
     content = xlsx(
         NOMENCLATURE_HEADER,
-        ("ТОВ1", "Нормальная позиция", "Нормальная позиция", "шт", "Готовая продукция (43)"),
-        ("", "Без кода", "Без кода", "шт", "Готовая продукция (43)"),
-        ("ТОВ2", "", "", "шт", "Готовая продукция (43)"),
+        ("ТОВ1", "Нормальная позиция", "шт", "Готовая продукция (43)"),
+        ("", "Без кода", "шт", "Готовая продукция (43)"),
+        ("ТОВ2", "", "шт", "Готовая продукция (43)"),
     )
     result = upload(client, "nomenclature", "Номенклатура.xlsx", content)
     body = result.json()
-    # Пустое полное наименование — строка пропускается, пустой код — ошибка.
+    # Пустое наименование — строка пропускается, пустой код — ошибка.
     assert body["rows_failed"] == 1
     assert body["rows_skipped"] == 1
     assert body["rows_created"] == 1
@@ -378,7 +433,7 @@ def test_journal_keeps_both_uploads(client: TestClient, login) -> None:
         client,
         "nomenclature",
         "Номенклатура.xlsx",
-        xlsx(NOMENCLATURE_HEADER, ("ТОВ1", "Б", "Б", "шт", "Готовая продукция (43)")),
+        xlsx(NOMENCLATURE_HEADER, ("ТОВ1", "Б", "шт", "Готовая продукция (43)")),
     )
 
     journal = client.get("/api/v1/imports").json()
