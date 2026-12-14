@@ -1285,6 +1285,10 @@ export function fetchAnnualSalesPlan(year: number): Promise<AnnualSalesPlan> {
   return request<AnnualSalesPlan>(`/api/v1/annual-sales-plans?year=${year}`)
 }
 
+export function annualSalesPlanPositionsXlsxUrl(year: number): string {
+  return `/api/v1/annual-sales-plans/${year}/positions.xlsx`
+}
+
 export function annualSalesPlanAction(
   year: number,
   action: 'submit' | 'approve',

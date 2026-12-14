@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, Response
 
 from app.api.deps import CurrentUser, DbSession
 from app.schemas.planning import AnnualSalesPlanOut, AnnualSalesPlanRejectIn
+from app.services import annual_plan_export as export
 from app.services import sales_plan_approval_service as service
 from app.services.sales_plan_approval_service import AnnualPlanError
 
@@ -27,6 +28,20 @@ def get_annual(
         return service.get_annual(db, user, year)
     except AnnualPlanError as exc:
         raise _fail(exc) from exc
+
+
+@router.get("/annual-sales-plans/{year}/positions.xlsx")
+def download_positions(year: int, user: CurrentUser, db: DbSession) -> Response:
+    """Скачать «Итог по позициям» годового плана в .xlsx."""
+    try:
+        plan = service.get_annual(db, user, year)
+    except AnnualPlanError as exc:
+        raise _fail(exc) from exc
+    return Response(
+        content=export.positions_workbook(plan.items),
+        media_type=export.MEDIA_TYPE_XLSX,
+        headers={"Content-Disposition": export.positions_content_disposition(year)},
+    )
 
 
 @router.post("/annual-sales-plans/{year}/submit", response_model=AnnualSalesPlanOut)

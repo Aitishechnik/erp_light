@@ -3,6 +3,7 @@ import {
   type AnnualSalesPlan,
   type AnnualSalesPlanItem,
   annualSalesPlanAction,
+  annualSalesPlanPositionsXlsxUrl,
   can,
   errorMessage,
   fetchAnnualSalesPlan,
@@ -416,6 +417,19 @@ export function AnnualSalesPlanPage({ user, focus }: { user: SessionUser; focus?
               value={query}
               onChange={(event) => setQuery(event.target.value)}
             />
+            {totals.length > 0 ? (
+              <>
+                <span className="sep" />
+                <a
+                  className="download-link"
+                  href={annualSalesPlanPositionsXlsxUrl(year)}
+                  download
+                  title="Весь итог за год, без учёта поиска"
+                >
+                  Скачать XLSX
+                </a>
+              </>
+            ) : null}
           </div>
 
           <div className="purchase-table">

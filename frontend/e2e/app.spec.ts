@@ -958,6 +958,10 @@ test('коммерческий директор отправляет годов�
   await expect(page.getByTestId('annual-position-totals')).toContainText('SKU-1')
   await expect(page.getByTestId('annual-position-totals')).toContainText('15')
   await expect(page.getByTestId('annual-positions-summary')).toContainText('Итого: 15 кг · 2,5 шт')
+  await expect(page.getByRole('link', { name: 'Скачать XLSX' })).toHaveAttribute(
+    'href',
+    `/api/v1/annual-sales-plans/${YEAR}/positions.xlsx`,
+  )
   await page.getByRole('tab', { name: 'Планы менеджеров' }).click()
   await expect(page.getByTestId('annual-managers')).toContainText('Иван Петров')
 

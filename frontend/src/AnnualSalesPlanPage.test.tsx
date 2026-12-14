@@ -300,5 +300,24 @@ describe('AnnualSalesPlanPage', () => {
     expect(screen.getByTestId('annual-positions-empty')).toHaveTextContent(
       'Утверждённых позиций пока нет',
     )
+    expect(screen.queryByRole('link', { name: 'Скачать XLSX' })).toBeNull()
+  })
+
+  it('скачивает весь итог за год, даже если включён поиск', async () => {
+    const user = userEvent.setup()
+    mockApi({ '/annual-sales-plans': { body: annual() } })
+    render(<AnnualSalesPlanPage user={COMMERCIAL} />)
+
+    await user.click(await screen.findByRole('tab', { name: 'Итог по позициям' }))
+    const link = screen.getByRole('link', { name: 'Скачать XLSX' })
+    expect(link).toHaveAttribute('href', `/api/v1/annual-sales-plans/${YEAR}/positions.xlsx`)
+    expect(link).toHaveAttribute('download')
+
+    await user.type(screen.getByLabelText('Поиск по коду или названию позиции'), 'нет такой')
+    expect(screen.getByTestId('annual-positions-empty')).toHaveTextContent('Ничего не найдено')
+    expect(screen.getByRole('link', { name: 'Скачать XLSX' })).toHaveAttribute(
+      'href',
+      `/api/v1/annual-sales-plans/${YEAR}/positions.xlsx`,
+    )
   })
 })
