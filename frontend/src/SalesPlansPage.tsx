@@ -289,6 +289,19 @@ function countCorrectionChanges(plan: SalesPlan, drafts: Drafts): number {
   }).length
 }
 
+/**
+ * Какую корректировку показывать на странице плана.
+ *
+ * Отклонённая корректировка — уже закрытый процесс: её результат приходит
+ * служебным сообщением. На странице остаются только открытая корректировка
+ * (черновик или на проверке) либо последняя, если она утверждена.
+ */
+export function visibleCorrection(rows: SalesPlanCorrection[]): SalesPlanCorrection | null {
+  const open = rows.find((row) => row.status === 'draft' || row.status === 'on_review')
+  if (open) return open
+  return rows[0]?.status === 'approved' ? rows[0] : null
+}
+
 function PlanModeTabs({
   mode,
   onChange,
@@ -516,10 +529,7 @@ export function SalesPlansPage({ user, focus }: { user: SessionUser; focus?: str
     fetchSalesPlanCorrections(plan.id)
       .then((rows) => {
         setCorrections(rows)
-        const open =
-          rows.find((row) => row.status === 'draft' || row.status === 'on_review') ??
-          rows[0] ??
-          null
+        const open = visibleCorrection(rows)
         setCorrection(open)
         const next = open?.status === 'draft' ? draftsFromCorrection(plan, open) : {}
         setCorrectionDrafts(next)

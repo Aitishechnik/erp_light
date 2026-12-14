@@ -275,6 +275,15 @@ def test_manager_correction_goes_through_commercial_and_gd(
     plan = client.get(f"/api/v1/sales-plans/{plan_ids['sales']}")
     assert plan.json()["items"][0]["quantity"] == "99.000"
 
+    # Отклонение приходит менеджеру служебным сообщением со ссылкой на план.
+    login("sales")
+    messages = client.get("/api/v1/messages").json()["rows"]
+    rejected_messages = [row for row in messages if row["action"] == "correction.rejected"]
+    assert len(rejected_messages) == 1
+    assert "План не изменён" in rejected_messages[0]["summary"]
+    assert "не согласовано" in rejected_messages[0]["summary"]
+    assert rejected_messages[0]["link"] == f"#/sales-plan/{YEAR}/{plan_ids['sales']}"
+
 
 def test_correction_rejects_stale_base(
     client: TestClient,

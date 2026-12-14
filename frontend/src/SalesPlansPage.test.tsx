@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Counterparty, SalesPlan, SalesPlanCorrection, SessionUser } from './api'
 import { mockApi } from './apiMock'
-import { SalesPlansPage } from './SalesPlansPage'
+import { SalesPlansPage, visibleCorrection } from './SalesPlansPage'
 import { PERMISSIONS } from './testPermissions'
 
 const YEAR = new Date().getFullYear()
@@ -857,5 +857,22 @@ describe('SalesPlansPage — удаление и будущие позиции',
     })
     expect(await screen.findByText('Сок яблочный')).toBeInTheDocument()
     expect(screen.getByText('будущая')).toBeInTheDocument()
+  })
+})
+
+describe('visibleCorrection', () => {
+  it('не показывает отклонённую корректировку', () => {
+    expect(visibleCorrection([correction({ status: 'rejected' })])).toBeNull()
+  })
+
+  it('после отклонения показывает новую открытую корректировку', () => {
+    const rejected = correction({ id: 'corr-rejected', status: 'rejected' })
+    const draft = correction({ id: 'corr-draft', status: 'draft' })
+    expect(visibleCorrection([rejected, draft])?.id).toBe('corr-draft')
+  })
+
+  it('оставляет видимой последнюю утверждённую корректировку', () => {
+    const approved = correction({ id: 'corr-approved', status: 'approved' })
+    expect(visibleCorrection([approved])?.id).toBe('corr-approved')
   })
 })

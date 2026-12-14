@@ -529,10 +529,26 @@ def reject(
     correction = _require_correction(db, correction_id)
     if correction.status != "on_review":
         raise CorrectionError("Отклонить можно только корректировку на проверке", status_code=409)
+    plan = correction.plan
+    reason_text = (reason or "").strip()
     correction.status = "rejected"
     correction.reviewed_by_id = user.id
     correction.reviewed_at = datetime.now(UTC)
-    correction.review_reason = reason or None
+    correction.review_reason = reason_text or None
+    summary = f"Корректировка плана продаж на {plan.year} год отклонена. План не изменён."
+    if reason_text:
+        summary = f"{summary} Причина: {reason_text}"
+    audit_service.record(
+        db,
+        actor=user,
+        action="correction.rejected",
+        summary=summary,
+        entity_id=plan.id,
+        entity_label=f"{plan.manager.full_name}, {plan.year}",
+        payload={"reason": reason_text or None},
+        year=plan.year,
+        audience=[audit_service.user_marker(plan.manager)],
+    )
     db.commit()
     return _serialize(db, _require_correction(db, correction_id))
 

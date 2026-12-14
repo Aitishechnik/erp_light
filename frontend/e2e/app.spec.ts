@@ -1013,6 +1013,44 @@ test('менеджер предлагает корректировку утве�
   await expect(page.getByTestId('correction-box')).toContainText('Черновик корректировки')
 })
 
+test('отклонённая корректировка не остаётся на странице плана', async ({ page }) => {
+  await mockSession(page)
+  const correctionsLoaded = page.waitForResponse(
+    (response) =>
+      response.url().includes('/api/v1/sales-plan-corrections') &&
+      response.request().method() === 'GET',
+  )
+  await page.route('**/api/v1/sales-plans', (route) =>
+    route.fulfill({
+      json: [plan({ status: 'approved', status_title: 'Утверждён' })],
+    }),
+  )
+  await page.route('**/api/v1/products**', (route) => route.fulfill({ json: PRODUCTS }))
+  await page.route('**/api/v1/counterparties**', (route) => route.fulfill({ json: [CLIENT] }))
+  await page.route('**/api/v1/sales-plan-corrections**', (route) =>
+    route.fulfill({
+      json: [
+        {
+          ...CORRECTION,
+          status: 'rejected',
+          status_title: 'Корректировка отклонена',
+          review_reason: 'Мало объёма',
+        },
+      ],
+    }),
+  )
+
+  await page.goto('/')
+  await openSection(page, 'Планирование', 'Планирование продаж')
+  await correctionsLoaded
+  await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())))
+
+  await expect(page.getByRole('button', { name: 'Предложить корректировку' })).toBeVisible()
+  await expect(page.getByTestId('correction-readonly')).toHaveCount(0)
+  await expect(page.getByText('Корректировка отклонена', { exact: true })).toHaveCount(0)
+  await expect(page.getByText('Мало объёма')).toHaveCount(0)
+})
+
 test('поступление из 1С открывается в календаре, себестоимость считается сразу', async ({
   page,
 }) => {

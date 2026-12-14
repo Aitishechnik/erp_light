@@ -59,6 +59,7 @@ CATALOG: dict[str, EventSpec] = {
     "sales_plan.items_changed": EventSpec("Изменены строки плана продаж", "critical", "sales_plan"),
     "sales_plan.deleted": EventSpec("План продаж удалён", "critical", "sales_plan"),
     "correction.approved": EventSpec("Корректировка плана утверждена", "critical", "sales_plan"),
+    "correction.rejected": EventSpec("Корректировка плана отклонена", "info", "sales_plan"),
     "annual_plan.approved": EventSpec("Годовой план отдела согласован", "critical", "sales_plan"),
     "annual_plan.invalidated": EventSpec(
         "Согласование годового плана снято", "critical", "sales_plan"
