@@ -1178,6 +1178,21 @@ export function updateCounterparty(
   })
 }
 
+/** Номенклатура клиента: позиции, которые предлагаются ему в планировании. */
+export function fetchClientProducts(counterpartyId: string): Promise<Product[]> {
+  return request<Product[]>(`/api/v1/counterparties/${counterpartyId}/products`)
+}
+
+export function saveClientProducts(
+  counterpartyId: string,
+  productIds: string[],
+): Promise<Product[]> {
+  return request<Product[]>(`/api/v1/counterparties/${counterpartyId}/products`, {
+    method: 'PUT',
+    body: JSON.stringify({ product_ids: productIds }),
+  })
+}
+
 export function fetchCountries(options?: { includeInactive?: boolean }): Promise<Country[]> {
   const params = new URLSearchParams()
   if (options?.includeInactive) params.set('include_inactive', 'true')

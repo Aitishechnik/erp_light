@@ -6422,6 +6422,50 @@ input.monthly-qty {
   margin-top: 4px;
 }
 
+/* Номенклатура клиента: список позиций, закреплённых за клиентом. */
+.client-products-modal {
+  width: min(46rem, 100%);
+}
+
+.client-products-modal .modal-actions .hint {
+  margin-right: auto;
+}
+
+.client-products-add {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.client-products-add .search-select {
+  flex: 1 1 auto;
+}
+
+.client-products-list {
+  display: grid;
+  gap: 6px;
+  max-height: 280px;
+  overflow-y: auto;
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2, transparent);
+}
+
+.client-products-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-width: 0;
+  font-size: 0.9rem;
+}
+
+.client-products-row > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 .row-actions {
   display: flex;
   align-items: center;

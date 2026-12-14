@@ -33,6 +33,14 @@ class CounterpartyUpdate(BaseModel):
     )
 
 
+class CounterpartyProductsIn(BaseModel):
+    """Новый список номенклатуры клиента: заменяет прежний целиком."""
+
+    product_ids: list[uuid.UUID] = Field(
+        default_factory=list, description="Позиции, закреплённые за клиентом"
+    )
+
+
 class CounterpartyOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 

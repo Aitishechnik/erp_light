@@ -11,6 +11,7 @@ import {
   deleteSalesPlan,
   deleteSalesPlanCorrection,
   errorMessage,
+  fetchClientProducts,
   fetchCounterparties,
   fetchManagers,
   fetchPlanningProducts,
@@ -29,11 +30,13 @@ import {
   type SalesPlanItemIn,
   type SessionUser,
   salesPlanAction,
+  saveClientProducts,
   saveSalesPlanCorrectionItems,
   saveSalesPlanItems,
   scopeFor,
   submitSalesPlanCorrection,
 } from './api'
+import { ClientProductsDialog } from './ClientProductsDialog'
 import { MonthlyPlanTab } from './MonthlyPlanTab'
 import { PageHelp } from './PageHelp'
 import { SearchSelect } from './SearchSelect'
@@ -341,6 +344,12 @@ export function SalesPlansPage({ user, focus }: { user: SessionUser; focus?: str
   const [drafts, setDrafts] = useState<Drafts>({})
   const [clientId, setClientId] = useState<string>('')
   const [products, setProducts] = useState<Product[]>([])
+  const [clientProducts, setClientProducts] = useState<Record<string, Product[] | undefined>>({})
+  const [productsDialog, setProductsDialog] = useState<{
+    id: string
+    name: string
+    is_future?: boolean
+  } | null>(null)
   const [clients, setClients] = useState<Counterparty[]>([])
   const [managers, setManagers] = useState<SessionUser[]>([])
   const [managerId, setManagerId] = useState('')
@@ -375,6 +384,7 @@ export function SalesPlansPage({ user, focus }: { user: SessionUser; focus?: str
 
   // Право на всех даёт должность; личный статус менеджера — только свои планы.
   const mayManage = canManageAll(user, 'sales_plans', 'edit')
+  const mayEditClientProducts = can(user, 'directories', 'edit')
   const yearPlans = plans.filter((plan) => plan.year === year)
   const plan = yearPlans.find((row) => row.id === selectedId) ?? null
   const isOwner = plan !== null && plan.manager_id === user.id
@@ -422,6 +432,46 @@ export function SalesPlansPage({ user, focus }: { user: SessionUser; focus?: str
         .catch(() => setManagers([]))
     }
   }, [reload, mayManage])
+
+  // Список номенклатуры клиента подгружаем при выборе: до ответа список товаров
+  // не предлагаем, чтобы не показать общую номенклатуру вместо клиентской.
+  useEffect(() => {
+    if (!clientId) return
+    let alive = true
+    fetchClientProducts(clientId)
+      .then((rows) => {
+        if (alive) {
+          setClientProducts((current) => ({ ...current, [clientId]: rows }))
+        }
+      })
+      .catch((err: unknown) => {
+        if (!alive) return
+        setClientProducts((current) => ({ ...current, [clientId]: [] }))
+        setError(errorMessage(err))
+      })
+    return () => {
+      alive = false
+    }
+  }, [clientId])
+
+  useEffect(() => {
+    if (!correctionClientId) return
+    let alive = true
+    fetchClientProducts(correctionClientId)
+      .then((rows) => {
+        if (alive) {
+          setClientProducts((current) => ({ ...current, [correctionClientId]: rows }))
+        }
+      })
+      .catch((err: unknown) => {
+        if (!alive) return
+        setClientProducts((current) => ({ ...current, [correctionClientId]: [] }))
+        setError(errorMessage(err))
+      })
+    return () => {
+      alive = false
+    }
+  }, [correctionClientId])
 
   useEffect(() => {
     planRef.current = plan
@@ -560,6 +610,12 @@ export function SalesPlansPage({ user, focus }: { user: SessionUser; focus?: str
 
   const editable = plan?.editable_months ?? []
   const rows = clientId ? (drafts[clientId] ?? []) : []
+  const clientProductRows = clientId ? clientProducts[clientId] : undefined
+  const clientProductIds = new Set((clientProductRows ?? []).map((row) => row.id))
+  const availableProducts = products.filter(
+    (product) =>
+      clientProductIds.has(product.id) && !rows.some((row) => row.productId === product.id),
+  )
 
   const updateDrafts = (updater: (current: Drafts) => Drafts, immediate = false) => {
     setDrafts((current) => {
@@ -591,7 +647,7 @@ export function SalesPlansPage({ user, focus }: { user: SessionUser; focus?: str
 
   const addRow = () => {
     const product = products.find((row) => row.id === productToAdd)
-    if (!product || !clientId) return
+    if (!product || !clientId || !clientProductIds.has(product.id)) return
     if (rows.some((row) => row.productId === product.id)) return
     updateDrafts(
       (current) => ({
@@ -661,6 +717,17 @@ export function SalesPlansPage({ user, focus }: { user: SessionUser; focus?: str
     setClientId(remaining[0] ?? '')
   }
 
+  /** Добавить одну позицию в список клиента, сохранив остальные. */
+  const bindProductToClient = async (id: string, productId: string) => {
+    const existing = await fetchClientProducts(id)
+    if (existing.some((row) => row.id === productId)) {
+      setClientProducts((current) => ({ ...current, [id]: existing }))
+      return
+    }
+    const saved = await saveClientProducts(id, [...existing.map((row) => row.id), productId])
+    setClientProducts((current) => ({ ...current, [id]: saved }))
+  }
+
   /** Завести позицию без кода 1С и сразу добавить её текущему клиенту. */
   const addFutureProduct = async () => {
     if (!clientId) return
@@ -671,6 +738,11 @@ export function SalesPlansPage({ user, focus }: { user: SessionUser; focus?: str
     try {
       const product = await createFutureProduct({ name, unit: futureUnit.trim() || 'шт' })
       setProducts((current) => [...current, product])
+      try {
+        await bindProductToClient(clientId, product.id)
+      } catch (err) {
+        setError(`Позиция создана, но не попала в список клиента: ${errorMessage(err)}`)
+      }
       updateDrafts(
         (current) => ({
           ...current,
@@ -741,6 +813,13 @@ export function SalesPlansPage({ user, focus }: { user: SessionUser; focus?: str
   const correctionEditableMonths = plan?.editable_months ?? []
   const correctionClients = Object.keys(correctionDrafts)
   const correctionRows = correctionClientId ? (correctionDrafts[correctionClientId] ?? []) : []
+  const correctionProductRows = correctionClientId ? clientProducts[correctionClientId] : undefined
+  const correctionProductIds = new Set((correctionProductRows ?? []).map((row) => row.id))
+  const availableCorrectionProducts = products.filter(
+    (product) =>
+      correctionProductIds.has(product.id) &&
+      !correctionRows.some((row) => row.productId === product.id),
+  )
   const correctionChanged =
     correction?.items.filter((item) => Number(item.quantity) !== Number(item.current_quantity)) ??
     []
@@ -792,7 +871,7 @@ export function SalesPlansPage({ user, focus }: { user: SessionUser; focus?: str
 
   const addCorrectionRow = () => {
     const product = products.find((row) => row.id === correctionProductToAdd)
-    if (!product || !correctionClientId) return
+    if (!product || !correctionClientId || !correctionProductIds.has(product.id)) return
     if (correctionRows.some((row) => row.productId === product.id)) return
     setCorrectionRows((current) => [
       ...current,
@@ -893,6 +972,13 @@ export function SalesPlansPage({ user, focus }: { user: SessionUser; focus?: str
     }, 'Корректировка отклонена')
   }
 
+  const handleClientProductsSaved = (saved: Product[]) => {
+    if (!productsDialog) return
+    setClientProducts((current) => ({ ...current, [productsDialog.id]: saved }))
+    setProductToAdd('')
+    setCorrectionProductToAdd('')
+  }
+
   if (mode === 'month') {
     return (
       <section>
@@ -901,7 +987,8 @@ export function SalesPlansPage({ user, focus }: { user: SessionUser; focus?: str
           <PageHelp>
             Год — утверждённый план и корректировки. Месяц — пересмотр месяца: окно с 23-го числа
             предыдущего месяца по его последний день. Причина обязательна при снижении ниже годового
-            плана; повышение — по желанию. Позицию можно обнулить или добавить.
+            плана; повышение — по желанию. Позицию можно обнулить или добавить. После выбора клиента
+            предлагаются только его позиции — список настраивается кнопкой «Настроить список».
           </PageHelp>
           <div className="toolbar">
             <button type="button" onClick={() => setYear(year - 1)} aria-label="Предыдущий год">
@@ -926,7 +1013,8 @@ export function SalesPlansPage({ user, focus }: { user: SessionUser; focus?: str
         <PageHelp>
           Годовой план на менеджера: клиент × товар × месяц, только количество. Утверждает
           коммерческий директор. Утверждённый план нельзя править напрямую — создайте корректировку:
-          в ней можно менять объёмы и состав позиций.
+          в ней можно менять объёмы и состав позиций. После выбора клиента предлагаются только его
+          позиции — список настраивается кнопкой «Настроить список».
         </PageHelp>
         <div className="toolbar">
           <button type="button" onClick={() => setYear(year - 1)} aria-label="Предыдущий год">
@@ -1187,22 +1275,19 @@ export function SalesPlansPage({ user, focus }: { user: SessionUser; focus?: str
                           label="Добавить товар в корректировку"
                           value={correctionProductToAdd}
                           onChange={setCorrectionProductToAdd}
-                          disabled={busy || !correctionClientId}
+                          disabled={
+                            busy || !correctionClientId || availableCorrectionProducts.length === 0
+                          }
                           wide
                           placeholder="Код или название позиции"
                           emptyText="Позиция не найдена"
-                          options={products
-                            .filter(
-                              (product) =>
-                                !correctionRows.some((row) => row.productId === product.id),
-                            )
-                            .map((product) => ({
-                              value: product.id,
-                              label: product.is_future
-                                ? `${product.name} · будущая`
-                                : `${product.code} · ${product.name}`,
-                              keywords: product.is_future ? 'будущая' : product.code,
-                            }))}
+                          options={availableCorrectionProducts.map((product) => ({
+                            value: product.id,
+                            label: product.is_future
+                              ? `${product.name} · будущая`
+                              : `${product.code} · ${product.name}`,
+                            keywords: product.is_future ? 'будущая' : product.code,
+                          }))}
                         />
                         <button
                           type="button"
@@ -1211,12 +1296,52 @@ export function SalesPlansPage({ user, focus }: { user: SessionUser; focus?: str
                         >
                           Добавить строку
                         </button>
+                        {mayEditClientProducts && correctionClientId ? (
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => {
+                              const row = clients.find(
+                                (candidate) => candidate.id === correctionClientId,
+                              )
+                              setProductsDialog({
+                                id: correctionClientId,
+                                name: clientLabel(correctionClientId),
+                                is_future: row?.is_future,
+                              })
+                            }}
+                          >
+                            Настроить список
+                          </button>
+                        ) : null}
                         <span className="sep" />
                         <span className="hint" data-testid="correction-current-client">
                           {correctionClientId
                             ? `Строки клиента: ${clientLabel(correctionClientId)}`
                             : 'клиент не выбран'}
                         </span>
+                        {correctionClientId ? (
+                          correctionProductRows === undefined ? (
+                            <span className="hint" data-testid="correction-client-products-state">
+                              Загружаем список номенклатуры…
+                            </span>
+                          ) : correctionProductRows.length === 0 ? (
+                            <span
+                              className="hint warn"
+                              data-testid="correction-client-products-state"
+                            >
+                              У клиента не задан список номенклатуры.
+                            </span>
+                          ) : availableCorrectionProducts.length === 0 ? (
+                            <span className="hint" data-testid="correction-client-products-state">
+                              Все привязанные позиции уже в корректировке.
+                            </span>
+                          ) : (
+                            <span className="hint" data-testid="correction-client-products-state">
+                              Позиций в списке клиента: {correctionProductRows.length}
+                            </span>
+                          )
+                        ) : null}
                         <span className="hint" data-testid="correction-changed-count">
                           изменено строк: {correctionDraftChanged}
                         </span>
@@ -1454,23 +1579,37 @@ export function SalesPlansPage({ user, focus }: { user: SessionUser; focus?: str
                   label="Добавить товар"
                   value={productToAdd}
                   onChange={setProductToAdd}
-                  disabled={!canEdit || !clientId}
+                  disabled={!canEdit || !clientId || availableProducts.length === 0}
                   wide
                   placeholder="Код или название позиции"
                   emptyText="Позиция не найдена"
-                  options={products
-                    .filter((product) => !rows.some((row) => row.productId === product.id))
-                    .map((product) => ({
-                      value: product.id,
-                      label: product.is_future
-                        ? `${product.name} · будущая`
-                        : `${product.code} · ${product.name}`,
-                      keywords: product.is_future ? 'будущая' : product.code,
-                    }))}
+                  options={availableProducts.map((product) => ({
+                    value: product.id,
+                    label: product.is_future
+                      ? `${product.name} · будущая`
+                      : `${product.code} · ${product.name}`,
+                    keywords: product.is_future ? 'будущая' : product.code,
+                  }))}
                 />
                 <button type="button" disabled={!productToAdd || !canEdit} onClick={addRow}>
                   Добавить строку
                 </button>
+                {canEdit && mayEditClientProducts ? (
+                  <button
+                    type="button"
+                    disabled={busy || !clientId}
+                    onClick={() => {
+                      const row = clients.find((candidate) => candidate.id === clientId)
+                      setProductsDialog({
+                        id: clientId,
+                        name: clientLabel(clientId),
+                        is_future: row?.is_future,
+                      })
+                    }}
+                  >
+                    Настроить список
+                  </button>
+                ) : null}
                 {canEdit && mayCreateFuture ? (
                   <button type="button" disabled={!clientId} onClick={() => setFutureOpen(true)}>
                     + Будущая позиция
@@ -1480,6 +1619,25 @@ export function SalesPlansPage({ user, focus }: { user: SessionUser; focus?: str
                 <span className="hint" data-testid="current-client">
                   {clientId ? `Строки клиента: ${clientLabel(clientId)}` : 'клиент не выбран'}
                 </span>
+                {clientId ? (
+                  clientProductRows === undefined ? (
+                    <span className="hint" data-testid="client-products-state">
+                      Загружаем список номенклатуры…
+                    </span>
+                  ) : clientProductRows.length === 0 ? (
+                    <span className="hint warn" data-testid="client-products-state">
+                      У клиента не задан список номенклатуры.
+                    </span>
+                  ) : availableProducts.length === 0 ? (
+                    <span className="hint" data-testid="client-products-state">
+                      Все привязанные позиции уже в плане.
+                    </span>
+                  ) : (
+                    <span className="hint" data-testid="client-products-state">
+                      Позиций в списке клиента: {clientProductRows.length}
+                    </span>
+                  )
+                ) : null}
               </div>
 
               {futureOpen ? (
@@ -1600,6 +1758,13 @@ export function SalesPlansPage({ user, focus }: { user: SessionUser; focus?: str
             </>
           )}
         </>
+      ) : null}
+      {productsDialog ? (
+        <ClientProductsDialog
+          client={productsDialog}
+          onClose={() => setProductsDialog(null)}
+          onSaved={handleClientProductsSaved}
+        />
       ) : null}
     </section>
   )

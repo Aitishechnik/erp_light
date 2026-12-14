@@ -43,6 +43,7 @@ from app.schemas.counterparties import (
     FutureCounterpartyOut,
     FutureCounterpartyUpdate,
 )
+from app.services.client_product_service import move_counterparty_bindings
 from app.services.directory_service import DirectoryError
 
 OPEN_CORRECTION_STATUSES = ("draft", "on_review")
@@ -661,6 +662,7 @@ def bind_future_counterparty(
         unmatched_rows = _move_unmatched(db, source, target)
         batch_rows = _merge_batches(db, source, target)
         _move_draft_mentions(db, source, target)
+        move_counterparty_bindings(db, source.id, target.id)
         db.flush()
         db.delete(source)
         db.commit()

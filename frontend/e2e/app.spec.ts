@@ -574,7 +574,11 @@ test('менеджер заполняет план продаж по клиен�
   await mockSession(page)
   await page.route('**/api/v1/stock', (route) => route.fulfill({ json: [] }))
   await page.route('**/api/v1/products**', (route) => route.fulfill({ json: PRODUCTS }))
-  await page.route('**/api/v1/counterparties**', (route) => route.fulfill({ json: [CLIENT] }))
+  await page.route('**/api/v1/counterparties**', (route) =>
+    route.request().url().includes('/products')
+      ? route.fulfill({ json: PRODUCTS })
+      : route.fulfill({ json: [CLIENT] }),
+  )
   await page.route('**/api/v1/sales-plans/*/submit', (route) => {
     submitted = true
     return route.fulfill({ json: plan({ status: 'on_review', status_title: 'На проверке' }) })
@@ -2396,4 +2400,140 @@ test('будущая позиция заводится по названию и 
   await panel.getByRole('button', { name: 'Привязать' }).click()
   await expect(page.getByTestId('future-notice')).toContainText('заменена на «SKU-1')
   await expect(page.getByTestId('future-notice')).toContainText('единица: л')
+})
+
+const SECOND_PRODUCT = {
+  id: 'p-2',
+  code: 'SKU-2',
+  name: 'Товар 2',
+  kind: 'finished',
+  unit: 'шт',
+  is_active: true,
+}
+
+const DIRECTOR_CLIENT = {
+  ...CLIENT,
+  is_customer: true,
+  is_local_supplier: false,
+  is_import_supplier: false,
+  source: '1c',
+}
+
+test('в плане продаж у клиента показывается только его номенклатура', async ({ page }) => {
+  await mockSession(page)
+  await page.route('**/api/v1/stock', (route) => route.fulfill({ json: [] }))
+  await page.route('**/api/v1/products**', (route) =>
+    route.fulfill({ json: [...PRODUCTS, SECOND_PRODUCT] }),
+  )
+  await page.route('**/api/v1/counterparties**', (route) =>
+    route.request().url().includes('/products')
+      ? route.fulfill({ json: PRODUCTS })
+      : route.fulfill({ json: [CLIENT] }),
+  )
+  await page.route('**/api/v1/sales-plans', (route) =>
+    route.fulfill({
+      json: [
+        plan({
+          items: [],
+          draft_clients: [{ client_id: 'client-1', client_name: 'ООО Ромашка' }],
+          draft_rows: [],
+        }),
+      ],
+    }),
+  )
+  await page.route('**/api/v1/sales-plan-corrections**', (route) => route.fulfill({ json: [] }))
+
+  await page.goto('/')
+  await openSection(page, 'Планирование', 'Планирование продаж')
+
+  await expect(page.getByTestId('client-products-state')).toContainText(
+    'Позиций в списке клиента: 1',
+  )
+  await page.getByLabel('Добавить товар').click()
+  await expect(page.getByRole('option', { name: /SKU-1/ })).toBeVisible()
+  await expect(page.getByRole('option', { name: /SKU-2/ })).toHaveCount(0)
+  await page.keyboard.press('Escape')
+
+  await page.getByRole('button', { name: 'Настроить список' }).click()
+  await expect(page.getByTestId('client-products-dialog')).toContainText(
+    'Номенклатура клиента ООО Ромашка',
+  )
+  await expect(page.getByTestId('client-products-list')).toContainText('SKU-1')
+})
+
+test('в месячном плане у клиента показывается только его номенклатура', async ({ page }) => {
+  await mockSession(page)
+  await page.route('**/api/v1/messages/count', (route) => route.fulfill({ json: { unread: 0 } }))
+  await page.route('**/api/v1/sales-plans**', (route) => route.fulfill({ json: [plan()] }))
+  await page.route('**/api/v1/sales-plan-corrections**', (route) => route.fulfill({ json: [] }))
+  await page.route('**/api/v1/products**', (route) =>
+    route.fulfill({ json: [...PRODUCTS, SECOND_PRODUCT] }),
+  )
+  await page.route('**/api/v1/counterparties**', (route) =>
+    route.request().url().includes('/products')
+      ? route.fulfill({ json: PRODUCTS })
+      : route.fulfill({ json: [CLIENT] }),
+  )
+
+  const monthly = {
+    year: YEAR,
+    month: 12,
+    manager_id: 'sm-1',
+    manager_name: 'Иван Петров',
+    status: 'draft',
+    status_title: 'Черновик',
+    window_start: `${YEAR}-11-23`,
+    window_end: `${YEAR}-11-30`,
+    window_state: 'open',
+    can_edit: true,
+    can_approve: false,
+    approved_at: null,
+    approved_by_name: null,
+    changed_lines: 0,
+    items: [],
+  }
+  await page.route('**/api/v1/monthly-sales-plans?**', (route) => route.fulfill({ json: monthly }))
+  await page.route(`**/api/v1/monthly-sales-plans/${YEAR}/12/history**`, (route) =>
+    route.fulfill({ json: [] }),
+  )
+
+  await page.goto(`/#/sales-plan/${YEAR}`)
+  await page.getByRole('tab', { name: 'Месяц' }).click()
+  await page.getByLabel('Месяц плана').selectOption('12')
+
+  const clientPicker = page.getByRole('combobox', { name: 'Клиент новой позиции' })
+  await clientPicker.click()
+  await clientPicker.fill('Ромашка')
+  await page.getByRole('option', { name: 'ООО Ромашка' }).click()
+
+  await expect(page.getByTestId('monthly-client-products-state')).toContainText(
+    'Позиций в списке клиента: 1',
+  )
+  await page.getByLabel('Товар новой позиции').click()
+  await expect(page.getByRole('option', { name: /SKU-1/ })).toBeVisible()
+  await expect(page.getByRole('option', { name: /SKU-2/ })).toHaveCount(0)
+})
+
+test('в справочнике контрагентов открывается номенклатура клиента', async ({ page }) => {
+  await mockSession(page)
+  await page.route('**/api/v1/users/managers', (route) => route.fulfill({ json: [] }))
+  await page.route('**/api/v1/products**', (route) =>
+    route.fulfill({ json: [...PRODUCTS, SECOND_PRODUCT] }),
+  )
+  await page.route('**/api/v1/counterparties**', (route) =>
+    route.request().url().includes('/products')
+      ? route.fulfill({ json: PRODUCTS })
+      : route.fulfill({ json: [DIRECTOR_CLIENT] }),
+  )
+
+  await page.goto('/')
+  await openSection(page, 'Справочники', 'Контрагенты')
+
+  const table = page.getByTestId('counterparties-table')
+  await expect(table).toContainText('ООО Ромашка')
+  await table.getByRole('button', { name: 'Номенклатура' }).click()
+  await expect(page.getByTestId('client-products-dialog')).toContainText(
+    'Номенклатура клиента ООО Ромашка',
+  )
+  await expect(page.getByTestId('client-products-list')).toContainText('SKU-1')
 })

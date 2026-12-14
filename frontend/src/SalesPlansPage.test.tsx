@@ -155,6 +155,8 @@ function correction(overrides: Partial<SalesPlanCorrection> = {}): SalesPlanCorr
 
 function routes(extra: Record<string, { status?: number; body?: unknown }> = {}) {
   return {
+    '/api/v1/counterparties/client-1/products': { body: PRODUCTS },
+    '/api/v1/counterparties/client-2/products': { body: PRODUCTS },
     '/api/v1/counterparties': { body: CLIENTS },
     '/api/v1/products': { body: PRODUCTS },
     '/api/v1/users': { body: [MANAGER] },
@@ -855,6 +857,13 @@ describe('SalesPlansPage — удаление и будущие позиции',
     await waitFor(() => {
       expect(sentPayloads().some((body) => body.name === 'Сок яблочный')).toBe(true)
     })
+    await waitFor(() => {
+      expect(
+        sentPayloads().some(
+          (body) => Array.isArray(body.product_ids) && body.product_ids.includes('future-1'),
+        ),
+      ).toBe(true)
+    })
     expect(await screen.findByText('Сок яблочный')).toBeInTheDocument()
     expect(screen.getByText('будущая')).toBeInTheDocument()
   })
@@ -874,5 +883,94 @@ describe('visibleCorrection', () => {
   it('оставляет видимой последнюю утверждённую корректировку', () => {
     const approved = correction({ id: 'corr-approved', status: 'approved' })
     expect(visibleCorrection([approved])?.id).toBe('corr-approved')
+  })
+})
+
+describe('SalesPlansPage — номенклатура клиента', () => {
+  function planWithClient() {
+    return plan({
+      status: 'filling',
+      status_title: 'Заполняется',
+      items: [],
+      draft_clients: [{ client_id: 'client-1', client_name: 'ООО Ромашка' }],
+      draft_rows: [],
+    })
+  }
+
+  it('после выбора клиента предлагает только его позиции', async () => {
+    const user = userEvent.setup()
+    const empty = planWithClient()
+    mockApi(
+      routes({
+        '/api/v1/counterparties/client-1/products': { body: [PRODUCTS[0]] },
+        '/api/v1/sales-plans': { body: [empty] },
+      }),
+    )
+    render(<SalesPlansPage user={COMMERCIAL} />)
+
+    await screen.findByText('Заполняется')
+    await waitFor(() =>
+      expect(screen.getByTestId('client-products-state')).toHaveTextContent(
+        'Позиций в списке клиента: 1',
+      ),
+    )
+    const picker = screen.getByLabelText('Добавить товар')
+    await user.click(picker)
+    expect(await screen.findByRole('option', { name: /SKU-1/ })).toBeInTheDocument()
+    expect(screen.queryByRole('option', { name: /SKU-2/ })).not.toBeInTheDocument()
+  })
+
+  it('при пустом списке показывает подсказку и открывает настройку', async () => {
+    const user = userEvent.setup()
+    const empty = planWithClient()
+    mockApi(
+      routes({
+        '/api/v1/counterparties/client-1/products': { body: [] },
+        '/api/v1/sales-plans': { body: [empty] },
+      }),
+    )
+    render(<SalesPlansPage user={COMMERCIAL} />)
+
+    await waitFor(() =>
+      expect(screen.getByTestId('client-products-state')).toHaveTextContent(
+        'У клиента не задан список номенклатуры.',
+      ),
+    )
+    expect(screen.getByLabelText('Добавить товар')).toBeDisabled()
+    await user.click(screen.getByRole('button', { name: 'Настроить список' }))
+    expect(await screen.findByTestId('client-products-dialog')).toBeInTheDocument()
+  })
+
+  it('в корректировке тоже предлагает только позиции клиента', async () => {
+    const user = userEvent.setup()
+    const productThree = {
+      id: 'product-3',
+      code: 'SKU-3',
+      name: 'Товар 3',
+      kind: 'finished',
+      unit: 'шт',
+      source: '1c',
+      is_active: true,
+    }
+    mockApi(
+      routes({
+        '/api/v1/products': { body: [...PRODUCTS, productThree] },
+        '/api/v1/sales-plan-corrections': { body: [correction()] },
+        '/api/v1/sales-plans': {
+          body: [plan({ status: 'approved', status_title: 'Утверждён' })],
+        },
+      }),
+    )
+    render(<SalesPlansPage user={MANAGER} />)
+
+    const picker = await screen.findByLabelText('Добавить товар в корректировку')
+    await waitFor(() =>
+      expect(screen.getByTestId('correction-client-products-state')).toHaveTextContent(
+        'Позиций в списке клиента: 2',
+      ),
+    )
+    await user.click(picker)
+    expect(await screen.findByRole('option', { name: /SKU-2/ })).toBeInTheDocument()
+    expect(screen.queryByRole('option', { name: /SKU-3/ })).not.toBeInTheDocument()
   })
 })

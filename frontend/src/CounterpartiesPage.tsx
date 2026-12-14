@@ -12,6 +12,7 @@ import {
   type SessionUser,
   updateCounterparty,
 } from './api'
+import { ClientProductsDialog } from './ClientProductsDialog'
 import { PageHelp } from './PageHelp'
 import { SortableTh } from './SortableTh'
 import { type SortState, sortRows, toggleSort } from './tableSort'
@@ -47,6 +48,7 @@ export function CounterpartiesPage({ user, focusId }: { user?: SessionUser; focu
   const [showInactive, setShowInactive] = useState(false)
   const [sort, setSort] = useState<SortState>(DEFAULT_SORT)
   const [focusRow, setFocusRow] = useState<Counterparty | null>(null)
+  const [productsClient, setProductsClient] = useState<Counterparty | null>(null)
   const [form, setForm] = useState(EMPTY_FORM)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
@@ -392,16 +394,28 @@ export function CounterpartiesPage({ user, focusId }: { user?: SessionUser; focu
                       </span>
                     </td>
                     <td>
-                      {mayEdit ? (
-                        <button
-                          type="button"
-                          className="mini"
-                          disabled={busy}
-                          onClick={() => toggle(row)}
-                        >
-                          {row.is_active ? 'Отключить' : 'Включить'}
-                        </button>
-                      ) : null}
+                      <span className="row-actions">
+                        {mayEdit && row.is_customer ? (
+                          <button
+                            type="button"
+                            className="mini"
+                            disabled={busy}
+                            onClick={() => setProductsClient(row)}
+                          >
+                            Номенклатура
+                          </button>
+                        ) : null}
+                        {mayEdit ? (
+                          <button
+                            type="button"
+                            className="mini"
+                            disabled={busy}
+                            onClick={() => toggle(row)}
+                          >
+                            {row.is_active ? 'Отключить' : 'Включить'}
+                          </button>
+                        ) : null}
+                      </span>
                     </td>
                   </tr>
                 ))}
@@ -418,6 +432,9 @@ export function CounterpartiesPage({ user, focusId }: { user?: SessionUser; focu
           </tbody>
         </table>
       </div>
+      {productsClient ? (
+        <ClientProductsDialog client={productsClient} onClose={() => setProductsClient(null)} />
+      ) : null}
     </section>
   )
 }

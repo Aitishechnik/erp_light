@@ -10,7 +10,17 @@ from __future__ import annotations
 import uuid
 from datetime import datetime
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, String, Text, Uuid, false, func
+from sqlalchemy import (
+    Boolean,
+    DateTime,
+    ForeignKey,
+    String,
+    Text,
+    UniqueConstraint,
+    Uuid,
+    false,
+    func,
+)
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db import Base
@@ -55,3 +65,32 @@ class Counterparty(Base):
     )
 
     manager: Mapped[User | None] = relationship()
+
+
+class CounterpartyProduct(Base):
+    """Позиция номенклатуры, закреплённая за клиентом для планирования.
+
+    Список у каждого клиента свой: в планировании после выбора клиента
+    предлагаются только эти позиции. Строки уже созданных планов от списка
+    не зависят — убрать позицию из списка не значит стереть план.
+    """
+
+    __tablename__ = "counterparty_products"
+    __table_args__ = (
+        UniqueConstraint(
+            "counterparty_id",
+            "product_id",
+            name="counterparty_product_unique",
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    counterparty_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("counterparties.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    product_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("products.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )

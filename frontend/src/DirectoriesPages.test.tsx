@@ -283,6 +283,21 @@ describe('CounterpartiesPage', () => {
     expect(screen.getByLabelText('Менеджер клиента ООО Ромашка')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Отключить' })).toBeInTheDocument()
   })
+
+  it('открывает список номенклатуры клиента', async () => {
+    const user = userEvent.setup()
+    mockApi({
+      '/api/v1/counterparties/c1/products': { body: [PRODUCTS[1]] },
+      '/api/v1/products': { body: PRODUCTS },
+      '/api/v1/counterparties': { body: COUNTERPARTIES },
+    })
+    render(<CounterpartiesPage user={ADMIN} />)
+
+    await screen.findByText('ООО Ромашка')
+    await user.click(screen.getByRole('button', { name: 'Номенклатура' }))
+    const dialog = await screen.findByTestId('client-products-dialog')
+    expect(await within(dialog).findByText(/Абрикос цукаты/)).toBeInTheDocument()
+  })
 })
 
 describe('NomenclaturePage', () => {

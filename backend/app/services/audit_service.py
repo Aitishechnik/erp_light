@@ -94,6 +94,9 @@ CATALOG: dict[str, EventSpec] = {
     ),
     "counterparty.created": EventSpec("Заведён контрагент", "critical", "counterparty"),
     "counterparty.updated": EventSpec("Изменён контрагент", "critical", "counterparty"),
+    "counterparty.products_updated": EventSpec(
+        "Изменён список номенклатуры клиента", "info", "counterparty"
+    ),
     "future_counterparty.created": EventSpec(
         "Заведён будущий контрагент", "critical", "counterparty"
     ),

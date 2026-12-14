@@ -10,8 +10,16 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from app.api.deps import DbSession, require_perm
 from app.models.auth import User
 from app.models.counterparties import Counterparty
-from app.schemas.counterparties import CounterpartyIn, CounterpartyOut, CounterpartyUpdate
+from app.models.domain import Product
+from app.schemas.counterparties import (
+    CounterpartyIn,
+    CounterpartyOut,
+    CounterpartyProductsIn,
+    CounterpartyUpdate,
+)
+from app.schemas.domain import ProductOut
 from app.services import audit_service
+from app.services import client_product_service as client_products
 from app.services import directory_service as service
 from app.services.directory_service import DirectoryError
 
@@ -132,3 +140,51 @@ def update_counterparty(
     )
     db.commit()
     return _out(row)
+
+
+@router.get("/counterparties/{counterparty_id}/products", response_model=list[ProductOut])
+def list_counterparty_products(
+    counterparty_id: uuid.UUID, user: Viewer, db: DbSession
+) -> list[Product]:
+    """Номенклатура, закреплённая за клиентом."""
+    try:
+        return client_products.list_client_products(db, counterparty_id)
+    except DirectoryError as exc:
+        raise _fail(exc) from exc
+
+
+@router.put("/counterparties/{counterparty_id}/products", response_model=list[ProductOut])
+def set_counterparty_products(
+    counterparty_id: uuid.UUID,
+    payload: CounterpartyProductsIn,
+    user: Writer,
+    db: DbSession,
+) -> list[Product]:
+    """Заменить список номенклатуры клиента целиком."""
+    try:
+        before = {row.id for row in client_products.list_client_products(db, counterparty_id)}
+        rows = client_products.set_client_products(db, counterparty_id, payload.product_ids)
+        counterparty = service.get_counterparty(db, counterparty_id)
+    except DirectoryError as exc:
+        raise _fail(exc) from exc
+    after = {row.id for row in rows}
+    added = len(after - before)
+    removed = len(before - after)
+    audit_service.record(
+        db,
+        actor=user,
+        action="counterparty.products_updated",
+        summary=(
+            f"Список номенклатуры клиента {counterparty.name}: "
+            f"позиций {len(rows)}, добавлено {added}, убрано {removed}"
+        ),
+        entity_id=counterparty.id,
+        entity_label=counterparty.name,
+        payload={
+            "product_ids": [str(row.id) for row in rows],
+            "added": added,
+            "removed": removed,
+        },
+    )
+    db.commit()
+    return rows

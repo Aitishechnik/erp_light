@@ -3,8 +3,10 @@ import {
   ApiError,
   approveMonthlyPlan,
   type Counterparty,
+  can,
   counterpartyLabel,
   errorMessage,
+  fetchClientProducts,
   fetchCounterparties,
   fetchManagers,
   fetchMonthlyPlan,
@@ -21,6 +23,7 @@ import {
   saveMonthlyPlan,
   scopeFor,
 } from './api'
+import { ClientProductsDialog } from './ClientProductsDialog'
 import { SearchSelect } from './SearchSelect'
 
 type Draft = { quantity: string; reason: string }
@@ -71,6 +74,7 @@ export function MonthlyPlanTab({
   managers: SessionUser[]
 }) {
   const isManager = scopeFor(user, 'monthly_plan', 'view') === 'own'
+  const mayEditClientProducts = can(user, 'directories', 'edit')
   const [managerId, setManagerId] = useState(isManager ? user.id : '')
   const [managerList, setManagerList] = useState<SessionUser[]>(managers)
   const [month, setMonth] = useState(1)
@@ -79,6 +83,12 @@ export function MonthlyPlanTab({
   const [history, setHistory] = useState<MonthlyPlanEvent[]>([])
   const [clients, setClients] = useState<Counterparty[]>([])
   const [products, setProducts] = useState<Product[]>([])
+  const [clientProducts, setClientProducts] = useState<Record<string, Product[] | undefined>>({})
+  const [productsDialog, setProductsDialog] = useState<{
+    id: string
+    name: string
+    is_future?: boolean
+  } | null>(null)
   const [addClient, setAddClient] = useState('')
   const [addProduct, setAddProduct] = useState('')
   const [busy, setBusy] = useState(false)
@@ -120,6 +130,26 @@ export function MonthlyPlanTab({
       .then((rows) => setProducts(rows.filter((product) => product.is_active)))
       .catch(() => setProducts([]))
   }, [])
+
+  // Позиции для новой строки — только из списка выбранного клиента.
+  useEffect(() => {
+    if (!addClient) return
+    let cancelled = false
+    fetchClientProducts(addClient)
+      .then((rows) => {
+        if (!cancelled) {
+          setClientProducts((current) => ({ ...current, [addClient]: rows }))
+        }
+      })
+      .catch((err: unknown) => {
+        if (cancelled) return
+        setClientProducts((current) => ({ ...current, [addClient]: [] }))
+        setError(errorMessage(err))
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [addClient])
 
   useEffect(() => {
     if (!managerId) return
@@ -206,6 +236,12 @@ export function MonthlyPlanTab({
     return below && !(drafts[key]?.reason ?? '').trim()
   }).length
 
+  const clientProductRows = addClient ? clientProducts[addClient] : undefined
+  const clientProductIds = new Set((clientProductRows ?? []).map((row) => row.id))
+  const addProductOptions = products.filter(
+    (product) => clientProductIds.has(product.id) && !drafts[keyOf(addClient, product.id)],
+  )
+
   const setDraft = (key: string, patch: Partial<Draft>) => {
     setDrafts((current) => ({
       ...current,
@@ -213,8 +249,13 @@ export function MonthlyPlanTab({
     }))
   }
 
+  const selectAddClient = (clientId: string) => {
+    setAddClient(clientId)
+    setAddProduct('')
+  }
+
   const addRow = () => {
-    if (!addClient || !addProduct) return
+    if (!addClient || !addProduct || !clientProductIds.has(addProduct)) return
     const key = keyOf(addClient, addProduct)
     if (drafts[key]) {
       setError('Эта позиция уже есть в плане месяца')
@@ -293,6 +334,12 @@ export function MonthlyPlanTab({
         ? 'окно закрыто'
         : `окно откроется 23 ${previousMonthTitle(plan.month).toLowerCase()}`
     : ''
+
+  const handleClientProductsSaved = (saved: Product[]) => {
+    if (!productsDialog) return
+    setClientProducts((current) => ({ ...current, [productsDialog.id]: saved }))
+    setAddProduct('')
+  }
 
   return (
     <div data-testid="monthly-plan">
@@ -470,7 +517,7 @@ export function MonthlyPlanTab({
               <SearchSelect
                 label="Клиент новой позиции"
                 value={addClient}
-                onChange={setAddClient}
+                onChange={selectAddClient}
                 placeholder="Начните вводить клиента"
                 emptyText="Клиент не найден"
                 options={clients.map((row) => ({ value: row.id, label: counterpartyLabel(row) }))}
@@ -479,10 +526,11 @@ export function MonthlyPlanTab({
                 label="Товар новой позиции"
                 value={addProduct}
                 onChange={setAddProduct}
+                disabled={!addClient || addProductOptions.length === 0}
                 wide
                 placeholder="Код или название позиции"
                 emptyText="Позиция не найдена"
-                options={products.map((row) => ({
+                options={addProductOptions.map((row) => ({
                   value: row.id,
                   label: row.is_future ? `${row.name} · будущая` : `${row.code} · ${row.name}`,
                   keywords: row.is_future ? 'будущая' : row.code,
@@ -491,6 +539,40 @@ export function MonthlyPlanTab({
               <button type="button" onClick={addRow} disabled={!addClient || !addProduct}>
                 Добавить позицию
               </button>
+              {mayEditClientProducts && addClient ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const row = clients.find((candidate) => candidate.id === addClient)
+                    setProductsDialog({
+                      id: addClient,
+                      name: clientLabel(addClient),
+                      is_future: row?.is_future,
+                    })
+                  }}
+                >
+                  Настроить список
+                </button>
+              ) : null}
+              {addClient ? (
+                clientProductRows === undefined ? (
+                  <span className="hint" data-testid="monthly-client-products-state">
+                    Загружаем список номенклатуры…
+                  </span>
+                ) : clientProductRows.length === 0 ? (
+                  <span className="hint warn" data-testid="monthly-client-products-state">
+                    У клиента не задан список номенклатуры.
+                  </span>
+                ) : addProductOptions.length === 0 ? (
+                  <span className="hint" data-testid="monthly-client-products-state">
+                    Все привязанные позиции уже в плане месяца.
+                  </span>
+                ) : (
+                  <span className="hint" data-testid="monthly-client-products-state">
+                    Позиций в списке клиента: {clientProductRows.length}
+                  </span>
+                )
+              ) : null}
               <span className="hint">Чтобы убрать позицию, поставьте 0 и укажите причину</span>
             </div>
           ) : null}
@@ -535,6 +617,13 @@ export function MonthlyPlanTab({
             </div>
           )}
         </>
+      ) : null}
+      {productsDialog ? (
+        <ClientProductsDialog
+          client={productsDialog}
+          onClose={() => setProductsDialog(null)}
+          onSaved={handleClientProductsSaved}
+        />
       ) : null}
     </div>
   )

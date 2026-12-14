@@ -41,6 +41,7 @@ from app.schemas.domain import (
     FutureProductOut,
     FutureProductUpdate,
 )
+from app.services.client_product_service import move_product_bindings
 from app.services.directory_service import DirectoryError
 
 OPEN_CORRECTION_STATUSES = ("draft", "on_review")
@@ -522,6 +523,7 @@ def bind_future_product(
             .values(product_id=target.id)
         )
         _strip_draft_rows(db, source.id)
+        move_product_bindings(db, source.id, target.id)
         db.flush()
         db.delete(source)
         db.commit()

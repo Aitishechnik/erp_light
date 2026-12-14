@@ -1,7 +1,7 @@
 import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { MonthlyPlan, SessionUser } from './api'
+import type { Counterparty, MonthlyPlan, Product, SessionUser } from './api'
 import { mockApi } from './apiMock'
 import { MonthlyPlanTab } from './MonthlyPlanTab'
 import { PERMISSIONS } from './testPermissions'
@@ -68,6 +68,7 @@ function routes(extra: Record<string, { status?: number; body?: unknown }> = {})
   return {
     '/api/v1/monthly-sales-plans/2026/12/history': { body: [] },
     '/api/v1/monthly-sales-plans?year=2026': { body: PLAN },
+    '/api/v1/counterparties/c-1/products': { body: [] },
     '/api/v1/counterparties': { body: [] },
     '/api/v1/products': { body: [] },
     ...extra,
@@ -176,5 +177,103 @@ describe('MonthlyPlanTab', () => {
     expect((await screen.findAllByText(/Окно пересмотра ещё не открылось/)).length).toBeGreaterThan(
       0,
     )
+  })
+})
+
+const CLIENT_ROW: Counterparty = {
+  id: 'c-1',
+  name: 'ООО Ромашка',
+  inn: null,
+  note: null,
+  is_customer: true,
+  is_local_supplier: false,
+  is_import_supplier: false,
+  source: '1c',
+  is_active: true,
+}
+
+const PRODUCT_ROWS: Product[] = [
+  {
+    id: 'p-1',
+    code: 'SKU-1',
+    name: 'Изюм',
+    kind: 'finished',
+    unit: 'кг',
+    source: '1c',
+    is_active: true,
+  },
+  {
+    id: 'p-3',
+    code: 'SKU-3',
+    name: 'Чернослив',
+    kind: 'finished',
+    unit: 'кг',
+    source: '1c',
+    is_active: true,
+  },
+  {
+    id: 'p-4',
+    code: 'SKU-4',
+    name: 'Курага новая',
+    kind: 'finished',
+    unit: 'кг',
+    source: '1c',
+    is_active: true,
+  },
+]
+
+describe('MonthlyPlanTab — номенклатура клиента', () => {
+  it('предлагает в новой строке только позиции выбранного клиента', async () => {
+    const user = userEvent.setup()
+    mockApi(
+      routes({
+        '/api/v1/counterparties/c-1/products': { body: [PRODUCT_ROWS[1]] },
+        '/api/v1/counterparties': { body: [CLIENT_ROW] },
+        '/api/v1/products': { body: PRODUCT_ROWS },
+      }),
+    )
+    render(<MonthlyPlanTab user={SALES} year={2026} managers={[]} />)
+    await user.selectOptions(await screen.findByLabelText('Месяц плана'), '12')
+
+    const clientPicker = await screen.findByLabelText('Клиент новой позиции')
+    await user.click(clientPicker)
+    await user.type(clientPicker, 'Ромашка')
+    await user.click(await screen.findByRole('option', { name: 'ООО Ромашка' }))
+
+    await waitFor(() =>
+      expect(screen.getByTestId('monthly-client-products-state')).toHaveTextContent(
+        'Позиций в списке клиента: 1',
+      ),
+    )
+    const productPicker = screen.getByLabelText('Товар новой позиции')
+    await user.click(productPicker)
+    expect(await screen.findByRole('option', { name: /SKU-3/ })).toBeInTheDocument()
+    expect(screen.queryByRole('option', { name: /SKU-4/ })).not.toBeInTheDocument()
+    expect(screen.queryByRole('option', { name: /SKU-1/ })).not.toBeInTheDocument()
+  })
+
+  it('при пустом списке клиента не даёт выбрать общую номенклатуру', async () => {
+    const user = userEvent.setup()
+    mockApi(
+      routes({
+        '/api/v1/counterparties/c-1/products': { body: [] },
+        '/api/v1/counterparties': { body: [CLIENT_ROW] },
+        '/api/v1/products': { body: PRODUCT_ROWS },
+      }),
+    )
+    render(<MonthlyPlanTab user={SALES} year={2026} managers={[]} />)
+    await user.selectOptions(await screen.findByLabelText('Месяц плана'), '12')
+
+    const clientPicker = await screen.findByLabelText('Клиент новой позиции')
+    await user.click(clientPicker)
+    await user.type(clientPicker, 'Ромашка')
+    await user.click(await screen.findByRole('option', { name: 'ООО Ромашка' }))
+
+    await waitFor(() =>
+      expect(screen.getByTestId('monthly-client-products-state')).toHaveTextContent(
+        'У клиента не задан список номенклатуры.',
+      ),
+    )
+    expect(screen.getByLabelText('Товар новой позиции')).toBeDisabled()
   })
 })

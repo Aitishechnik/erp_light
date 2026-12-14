@@ -16,7 +16,7 @@ from app.models.auth import (
     AuthSession,
     User,
 )
-from app.models.counterparties import Counterparty, name_key
+from app.models.counterparties import Counterparty, CounterpartyProduct, name_key
 from app.models.countries import Country
 from app.models.domain import (
     BATCH_TYPES,
@@ -125,6 +125,7 @@ __all__ = [
     "BatchPayment",
     "Country",
     "Counterparty",
+    "CounterpartyProduct",
     "DECISION_CODES",
     "DECISION_TITLES",
     "CurrencyRate",
