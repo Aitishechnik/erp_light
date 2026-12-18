@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING
 
 from sqlalchemy import (
     Boolean,
+    CheckConstraint,
     Date,
     DateTime,
     ForeignKey,
@@ -96,6 +97,16 @@ class Batch(Base):
     """Партия: единица оперативного учёта себестоимости."""
 
     __tablename__ = "batches"
+    __table_args__ = (
+        CheckConstraint(
+            "current_exchange_rate IS NULL OR current_exchange_rate > 0",
+            name="batch_current_rate_positive",
+        ),
+        CheckConstraint(
+            "customs_rate IS NULL OR customs_rate > 0",
+            name="batch_customs_rate_positive",
+        ),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
     batch_number: Mapped[str] = mapped_column(String(100), unique=True, nullable=False, index=True)
@@ -153,6 +164,19 @@ class BatchItem(Base):
     """
 
     __tablename__ = "batch_items"
+    __table_args__ = (
+        CheckConstraint("quantity > 0", name="batch_item_quantity_positive"),
+        CheckConstraint("unit_price_currency >= 0", name="batch_item_price_nonnegative"),
+        CheckConstraint(
+            "duty_percent >= 0 AND duty_percent <= 100", name="batch_item_duty_percent"
+        ),
+        CheckConstraint("vat_percent >= 0 AND vat_percent <= 100", name="batch_item_vat_percent"),
+        CheckConstraint("risk_unit_currency >= 0", name="batch_item_risk_nonnegative"),
+        CheckConstraint(
+            "duty_fixed_rub IS NULL OR duty_fixed_rub >= 0", name="batch_item_duty_fixed"
+        ),
+        CheckConstraint("vat_fixed_rub IS NULL OR vat_fixed_rub >= 0", name="batch_item_vat_fixed"),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
     batch_id: Mapped[uuid.UUID] = mapped_column(
@@ -224,6 +248,9 @@ class BatchExpense(Base):
     """
 
     __tablename__ = "batch_expenses"
+    __table_args__ = (
+        CheckConstraint("amount_currency >= 0", name="batch_expense_amount_nonnegative"),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
     batch_id: Mapped[uuid.UUID] = mapped_column(
@@ -254,6 +281,11 @@ class BatchPayment(Base):
     """
 
     __tablename__ = "batch_payments"
+    __table_args__ = (
+        CheckConstraint("amount_currency > 0", name="batch_payment_amount_positive"),
+        CheckConstraint("exchange_rate > 0", name="batch_payment_rate_positive"),
+        CheckConstraint("category IN ('invoice', 'risk')", name="batch_payment_category"),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
     batch_id: Mapped[uuid.UUID] = mapped_column(
@@ -288,6 +320,7 @@ class StockSnapshot(Base):
     __tablename__ = "stock_snapshots"
     __table_args__ = (
         UniqueConstraint("batch_item_id", "snapshot_date", name="batch_item_snapshot_date"),
+        CheckConstraint("quantity >= 0", name="stock_snapshot_quantity_nonnegative"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
@@ -308,6 +341,14 @@ class ImportSession(Base):
     """Журнал загрузки файлов выгрузки из 1С."""
 
     __tablename__ = "import_sessions"
+    __table_args__ = (
+        CheckConstraint("month IS NULL OR (month >= 1 AND month <= 12)", name="import_month"),
+        CheckConstraint("rows_total >= 0", name="import_rows_total_nonnegative"),
+        CheckConstraint("rows_created >= 0", name="import_rows_created_nonnegative"),
+        CheckConstraint("rows_updated >= 0", name="import_rows_updated_nonnegative"),
+        CheckConstraint("rows_skipped >= 0", name="import_rows_skipped_nonnegative"),
+        CheckConstraint("rows_failed >= 0", name="import_rows_failed_nonnegative"),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
     kind: Mapped[str] = mapped_column(String(32), nullable=False, index=True)

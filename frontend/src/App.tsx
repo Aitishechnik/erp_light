@@ -504,7 +504,7 @@ export function App() {
             <PurchasePlanPage user={user} focus={focus} />
           ) : null}
           {current.id === 'nomenclature' && current.ready ? (
-            <NomenclaturePage focusId={focus[0]} />
+            <NomenclaturePage user={user} focusId={focus[0]} />
           ) : null}
           {current.id === 'future' && current.ready ? <FutureProductsPage user={user} /> : null}
           {current.id === 'counterparties' && current.ready ? (

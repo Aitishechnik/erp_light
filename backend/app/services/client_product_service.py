@@ -16,7 +16,7 @@ import uuid
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.models.counterparties import CounterpartyProduct
+from app.models.counterparties import Counterparty, CounterpartyProduct
 from app.models.domain import Product
 from app.services.directory_service import DirectoryError, get_counterparty
 
@@ -38,12 +38,33 @@ def list_client_products(db: Session, counterparty_id: uuid.UUID) -> list[Produc
 
 
 def set_client_products(
-    db: Session, counterparty_id: uuid.UUID, product_ids: list[uuid.UUID]
+    db: Session,
+    counterparty_id: uuid.UUID,
+    product_ids: list[uuid.UUID],
+    *,
+    expected_product_ids: list[uuid.UUID] | None = None,
 ) -> list[Product]:
     """Заменить список клиента целиком: повторы и лишние пробелы не важны."""
     counterparty = get_counterparty(db, counterparty_id)
     if not counterparty.is_customer:
         raise DirectoryError("Номенклатуру можно закрепить только за покупателем")
+    # Список общий: два открытых окна не должны затирать правки друг друга.
+    db.execute(select(Counterparty.id).where(Counterparty.id == counterparty_id).with_for_update())
+    if expected_product_ids is not None:
+        current_ids = set(
+            db.execute(
+                select(CounterpartyProduct.product_id).where(
+                    CounterpartyProduct.counterparty_id == counterparty_id
+                )
+            )
+            .scalars()
+            .all()
+        )
+        if current_ids != set(expected_product_ids):
+            raise DirectoryError(
+                "Список номенклатуры клиента уже изменили в другом окне — обновите страницу",
+                status_code=409,
+            )
 
     unique_ids = list(dict.fromkeys(product_ids))
     if unique_ids:

@@ -89,85 +89,107 @@ export function StockPage() {
         </p>
       ) : null}
 
+      {state.status === 'ready' && state.rows.some((row) => row.price_missing) ? (
+        <p className="hint" data-testid="price-missing-hint">
+          ⚠ — цена не заполнена, стоимость показана нулевой
+        </p>
+      ) : null}
+
       {state.status === 'ready' && state.rows.length > 0 ? (
-        <table data-testid="stock-table">
-          <thead>
-            <tr>
-              <SortableTh
-                column="batch"
-                title="Партия"
-                sort={sort}
-                onSort={(column) => setSort((current) => toggleSort(current, column))}
-              />
-              <SortableTh
-                column="date"
-                title="Дата"
-                sort={sort}
-                onSort={(column) => setSort((current) => toggleSort(current, column))}
-              />
-              <SortableTh
-                column="code"
-                title="Код"
-                sort={sort}
-                onSort={(column) => setSort((current) => toggleSort(current, column))}
-              />
-              <SortableTh
-                column="name"
-                title="Наименование"
-                sort={sort}
-                onSort={(column) => setSort((current) => toggleSort(current, column))}
-              />
-              <SortableTh
-                column="kind"
-                title="Вид"
-                sort={sort}
-                onSort={(column) => setSort((current) => toggleSort(current, column))}
-              />
-              <SortableTh
-                column="qty"
-                title="Остаток"
-                sort={sort}
-                onSort={(column) => setSort((current) => toggleSort(current, column))}
-                className="num"
-              />
-              <SortableTh
-                column="unit"
-                title="Ед."
-                sort={sort}
-                onSort={(column) => setSort((current) => toggleSort(current, column))}
-              />
-              <SortableTh
-                column="cost"
-                title="Себест. ед., ₽"
-                sort={sort}
-                onSort={(column) => setSort((current) => toggleSort(current, column))}
-                className="num"
-              />
-              <SortableTh
-                column="value"
-                title="Стоимость, ₽"
-                sort={sort}
-                onSort={(column) => setSort((current) => toggleSort(current, column))}
-                className="num"
-              />
-            </tr>
-          </thead>
-          <tbody>
-            {sorted.map((row) => (
-              <tr key={row.batch_item_id}>
-                <td>{row.batch_number}</td>
-                <td>{formatDate(row.batch_date)}</td>
-                <td>{row.product_code}</td>
-                <td>{row.product_name}</td>
-                <td>{PRODUCT_KIND_LABELS[row.product_kind] ?? row.product_kind}</td>
-                <td className="num">{formatQuantity(row.quantity_on_hand)}</td>
-                <td>{row.unit}</td>
-                <td className="num">{formatMoney(row.unit_cost)}</td>
-                <td className="num">{formatMoney(row.value_rub)}</td>
+        <div className="table-scroll">
+          <table className="stock-table" data-testid="stock-table">
+            <thead>
+              <tr>
+                <SortableTh
+                  column="batch"
+                  title="Партия"
+                  sort={sort}
+                  onSort={(column) => setSort((current) => toggleSort(current, column))}
+                />
+                <SortableTh
+                  column="date"
+                  title="Дата"
+                  sort={sort}
+                  onSort={(column) => setSort((current) => toggleSort(current, column))}
+                />
+                <SortableTh
+                  column="code"
+                  title="Код"
+                  sort={sort}
+                  onSort={(column) => setSort((current) => toggleSort(current, column))}
+                />
+                <SortableTh
+                  column="name"
+                  title="Наименование"
+                  sort={sort}
+                  onSort={(column) => setSort((current) => toggleSort(current, column))}
+                />
+                <SortableTh
+                  column="kind"
+                  title="Вид"
+                  sort={sort}
+                  onSort={(column) => setSort((current) => toggleSort(current, column))}
+                />
+                <SortableTh
+                  column="qty"
+                  title="Остаток"
+                  sort={sort}
+                  onSort={(column) => setSort((current) => toggleSort(current, column))}
+                  className="num"
+                />
+                <SortableTh
+                  column="unit"
+                  title="Ед."
+                  sort={sort}
+                  onSort={(column) => setSort((current) => toggleSort(current, column))}
+                />
+                <SortableTh
+                  column="cost"
+                  title="Себест. ед., ₽"
+                  sort={sort}
+                  onSort={(column) => setSort((current) => toggleSort(current, column))}
+                  className="num"
+                />
+                <SortableTh
+                  column="value"
+                  title="Стоимость, ₽"
+                  sort={sort}
+                  onSort={(column) => setSort((current) => toggleSort(current, column))}
+                  className="num"
+                />
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              {sorted.map((row) => (
+                <tr key={row.batch_item_id}>
+                  <td>{row.batch_number}</td>
+                  <td>{formatDate(row.batch_date)}</td>
+                  <td>{row.product_code}</td>
+                  <td>{row.product_name}</td>
+                  <td>{PRODUCT_KIND_LABELS[row.product_kind] ?? row.product_kind}</td>
+                  <td className="num">{formatQuantity(row.quantity_on_hand)}</td>
+                  <td>{row.unit}</td>
+                  <td className="num">{formatMoney(row.unit_cost)}</td>
+                  <td className="num">
+                    {formatMoney(row.value_rub)}
+                    {row.price_missing ? (
+                      <span
+                        className="hint"
+                        data-testid="price-missing"
+                        title="Цена не заполнена"
+                        role="img"
+                        aria-label="Цена не заполнена"
+                      >
+                        {' '}
+                        ⚠
+                      </span>
+                    ) : null}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       ) : null}
     </section>
   )

@@ -93,6 +93,16 @@ class ItemInput:
         """Полная валютная стоимость строки — база распределения общих расходов."""
         return self.invoice_currency + self.risk_currency
 
+    @property
+    def duty_currency(self) -> Decimal:
+        """Пошлина строки в валюте партии: считаем от уже округлённого инвойса."""
+        return q2(self.invoice_currency * self.duty_percent / HUNDRED)
+
+    @property
+    def vat_currency(self) -> Decimal:
+        """НДС строки в валюте партии: база — округлённые инвойс и пошлина."""
+        return q2((self.invoice_currency + self.duty_currency) * self.vat_percent / HUNDRED)
+
 
 @dataclass(frozen=True)
 class CategoryPayments:
@@ -213,16 +223,13 @@ def calculate_finance(
     risk_finance = _category(
         sum((item.risk_currency for item in items), ZERO), risk or CategoryPayments(), rate
     )
-    full_total = invoice_finance.total_currency + risk_finance.total_currency
+    expenses_by_item = split_fixed_rub(expenses_rub, [item.full_currency for item in items])
 
     costs: list[ItemCost] = []
     duty_rub = vat_rub = ZERO
-    for item in items:
-        duty_unit = item.unit_price_currency * item.duty_percent / HUNDRED
-        vat_unit = (item.unit_price_currency + duty_unit) * item.vat_percent / HUNDRED
-        share = item.full_currency / full_total if full_total > 0 else ZERO
-        expenses_item_rub = q2(expenses_rub * share)
-        risk_item_rub = q2(item.risk_unit_currency * item.quantity * risk_finance.rate)
+    for index, item in enumerate(items):
+        expenses_item_rub = expenses_by_item[index]
+        risk_item_rub = q2(item.risk_currency * risk_finance.rate)
 
         if item.is_customs_cleared:
             # Партия растаможена: пошлина и НДС — фикс в рублях, курс их не трогает.
@@ -235,14 +242,12 @@ def calculate_finance(
         else:
             # До растаможки пошлина и НДС — по курсу ЦБ на текущий день, а не по
             # курсу инвойса: платежи не переоценивают таможенные платежи (контракт §3).
-            duty_item_rub = q2(duty_unit * item.quantity * rate)
-            vat_item_rub = q2(vat_unit * item.quantity * rate)
-            base_unit_rub = (
-                item.unit_price_currency * invoice_finance.rate
-                + (duty_unit + vat_unit) * rate
-                + item.risk_unit_currency * risk_finance.rate
+            duty_item_rub = q2(item.duty_currency * rate)
+            vat_item_rub = q2(item.vat_currency * rate)
+            goods_rub = q2(item.invoice_currency * invoice_finance.rate)
+            item_total_rub = q2(
+                goods_rub + duty_item_rub + vat_item_rub + risk_item_rub + expenses_item_rub
             )
-            item_total_rub = q2(base_unit_rub * item.quantity + expenses_item_rub)
 
         unit_cost = q2(item_total_rub / item.quantity) if item.quantity != 0 else ZERO
         duty_rub += duty_item_rub
@@ -295,12 +300,10 @@ def customs_lines(items: Sequence[ItemInput]) -> list[CustomsLine]:
     """Валютные пошлина и НДС по строкам — основа фикса при растаможке."""
     lines: list[CustomsLine] = []
     for item in items:
-        duty_unit = item.unit_price_currency * item.duty_percent / HUNDRED
-        vat_unit = (item.unit_price_currency + duty_unit) * item.vat_percent / HUNDRED
         lines.append(
             CustomsLine(
-                duty_currency=q2(duty_unit * item.quantity),
-                vat_currency=q2(vat_unit * item.quantity),
+                duty_currency=item.duty_currency,
+                vat_currency=item.vat_currency,
                 invoice_currency=item.invoice_currency,
             )
         )

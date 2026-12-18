@@ -10,7 +10,7 @@ from app.config import get_settings
 from app.models.auth import User
 from app.permissions import Rights
 from app.schemas.auth import BlockRightsOut, LoginIn, UserOut, user_out
-from app.services import access_service
+from app.services import access_service, login_guard
 from app.services.auth import (
     SESSION_COOKIE,
     authenticate,
@@ -34,20 +34,32 @@ def _out(db: Session, user: User) -> UserOut:
 
 
 @router.post("/auth/login", response_model=UserOut)
-def login(payload: LoginIn, response: Response, db: DbSession) -> UserOut:
+def login(payload: LoginIn, request: Request, response: Response, db: DbSession) -> UserOut:
     """Вход по логину и паролю; ставит cookie сессии."""
+    settings = get_settings()
+    client_ip = _client_ip(request)
+    retry_after = login_guard.retry_after(db, client_ip, payload.login)
+    if retry_after:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=f"Слишком много неудачных попыток. Повторите через {retry_after} с",
+            headers={"Retry-After": str(retry_after)},
+        )
     user = authenticate(db, payload.login, payload.password)
     if user is None:
+        login_guard.record_failure(db, client_ip, payload.login)
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED, detail="Неверный логин или пароль"
         )
-    ttl_days = get_settings().session_ttl_days
+    login_guard.reset(db, client_ip, payload.login)
+    ttl_days = settings.session_ttl_days
     token = create_session(db, user, ttl_days=ttl_days)
     response.set_cookie(
         SESSION_COOKIE,
         token,
         max_age=ttl_days * 24 * 3600,
         httponly=True,
+        secure=settings.session_cookie_secure,
         samesite="lax",
         path="/",
     )
@@ -55,13 +67,20 @@ def login(payload: LoginIn, response: Response, db: DbSession) -> UserOut:
 
 
 @router.post("/auth/logout", status_code=status.HTTP_204_NO_CONTENT, response_class=Response)
-def logout(request: Request, response: Response, db: DbSession) -> Response:
+def logout(request: Request, db: DbSession) -> Response:
     """Выход: удаляет сессию и cookie."""
     token = request.cookies.get(SESSION_COOKIE)
     if token:
         delete_session(db, token)
-    response.delete_cookie(SESSION_COOKIE, path="/")
-    return Response(status_code=status.HTTP_204_NO_CONTENT)
+    response = Response(status_code=status.HTTP_204_NO_CONTENT)
+    response.delete_cookie(
+        SESSION_COOKIE,
+        path="/",
+        secure=get_settings().session_cookie_secure,
+        httponly=True,
+        samesite="lax",
+    )
+    return response
 
 
 @router.get("/auth/me", response_model=UserOut)
@@ -75,3 +94,13 @@ def me(user: CurrentUser, db: DbSession) -> UserOut:
             for block, rights in profile.items()
         },
     )
+
+
+def _client_ip(request: Request) -> str:
+    """Адрес клиента за edge: сначала доверенный X-Forwarded-For, иначе peer."""
+    forwarded = request.headers.get("x-forwarded-for", "").split(",", 1)[0].strip()
+    if forwarded:
+        return forwarded
+    if request.client is not None:
+        return request.client.host
+    return "unknown"

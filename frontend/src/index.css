@@ -12,10 +12,11 @@
   --border-strong: #dcdff0;
   --text: #1e1b4b;
   --text-soft: #4b5165;
-  --muted: #7b8199;
+  --muted: #5f667c;
   --accent: #4f46e5;
   --accent-solid: #4f46e5;
   --accent-ink: #4338ca;
+  --accent-hover: #4338ca;
   --accent-soft: #eef0ff;
   --hover: #f7f7fd;
   --good: #15803d;
@@ -40,7 +41,8 @@
   --muted: #a7b2c4;
   --accent: #88c0d0;
   --accent-solid: #4c6a92;
-  --accent-ink: #46618a;
+  --accent-ink: #9fc7d8;
+  --accent-hover: #3f5b82;
   --accent-soft: #344962;
   --hover: #333b48;
   --good: #b6d3a0;
@@ -1899,6 +1901,12 @@ button.primary:disabled,
 
 .table-scroll {
   overflow-x: auto;
+}
+
+.stock-table td:nth-child(4) {
+  min-width: 220px;
+  max-width: 340px;
+  white-space: normal;
 }
 
 .doc-card-foot {
@@ -4977,8 +4985,8 @@ button.mini.primary {
 .inline-form button.primary:hover,
 .login-card button.primary:hover,
 button.primary:hover {
-  background: var(--accent-ink);
-  border-color: var(--accent-ink);
+  background: var(--accent-hover);
+  border-color: var(--accent-hover);
 }
 
 [data-theme="dark"] .badge-info {
@@ -5480,8 +5488,8 @@ input[type="radio"] {
 
 .receipt-doc-page .doc-page-actions button.primary:hover:not(:disabled),
 .receipt-doc-page .doc-footer button.primary:hover:not(:disabled) {
-  border-color: var(--accent-ink);
-  background: var(--accent-ink);
+  border-color: var(--accent-hover);
+  background: var(--accent-hover);
 }
 
 /* Реквизиты: карточка с шапкой и меткой источника курса. */
@@ -6282,6 +6290,25 @@ input.monthly-qty {
 .plan-fact-month,
 .plan-fact-client {
   cursor: pointer;
+}
+
+.plan-fact-month-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.plan-fact-month-toggle:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 4px;
 }
 
 .plan-fact-month:hover td,

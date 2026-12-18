@@ -417,6 +417,11 @@ def _resolve_plan_item(
     link = _lock_plan_item(db, plan_item_id)
     if link is None:
         raise ValueError("Строка плана закупок не найдена — обновите карточку")
+    if link.plan.status != "approved":
+        raise ValueError(
+            "Строка плана закупок ещё не утверждена: привязать поступление можно "
+            "только к утверждённому плану"
+        )
     if link.product_id != product_id:
         raise ValueError("Строка плана закупок — про другое сырьё")
     if not _plan_year_fits(link.plan.year, day):
@@ -490,6 +495,13 @@ def _update_plan_links(db: Session, batch: Batch, payload: BatchCreate) -> None:
         link = _lock_plan_item(db, row.purchase_plan_item_id)
         if link is None:
             raise ValueError("Строка плана закупок не найдена — обновите карточку")
+        if item.purchase_plan_item_id == link.id:
+            continue
+        if link.plan.status != "approved":
+            raise ValueError(
+                "Строка плана закупок ещё не утверждена: привязать поступление можно "
+                "только к утверждённому плану"
+            )
         if link.product_id != item.product_id:
             raise ValueError("Строка плана закупок — про другое сырьё")
         if not _plan_year_fits(link.plan.year, batch.batch_date):
@@ -616,11 +628,21 @@ def stock_rows(db: Session) -> list[StockRowOut]:
     rows: list[StockRowOut] = []
     for batch in batches:
         finance, _ = batch_finance(db, batch)
-        if finance.invoice_total_currency == 0 and finance.risk_total_currency == 0:
+        if (
+            finance.invoice_total_currency == 0
+            and finance.risk_total_currency == 0
+            and all(item.quantity == ZERO for item in batch.items)
+        ):
             continue
         for item, cost in zip(batch.items, finance.items, strict=True):
             snapshot = snaps.get(item.id)
             on_hand = snapshot.quantity if snapshot is not None else item.quantity
+            # Стоимость остатка — доля сохранённой стоимости строки, а не
+            # округлённая цена за единицу, умноженная на остаток: иначе три
+            # строки по 34,33 ₽ дают 102,99 ₽ вместо 103,00 ₽.
+            value_rub = (
+                q2(cost.item_total_rub * on_hand / cost.quantity) if cost.quantity > ZERO else ZERO
+            )
             rows.append(
                 StockRowOut(
                     batch_item_id=item.id,
@@ -632,7 +654,12 @@ def stock_rows(db: Session) -> list[StockRowOut]:
                     unit=item.product.unit,
                     quantity_on_hand=on_hand,
                     unit_cost=cost.unit_cost,
-                    value_rub=q2(on_hand * cost.unit_cost),
+                    value_rub=value_rub,
+                    price_missing=(
+                        cost.quantity > ZERO
+                        and cost.invoice_currency == ZERO
+                        and cost.risk_currency == ZERO
+                    ),
                     snapshot_date=snapshot.snapshot_date if snapshot is not None else None,
                 )
             )

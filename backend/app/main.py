@@ -13,6 +13,7 @@ from app.api.v1.router import api_router
 from app.config import get_settings
 from app.db import SessionLocal, engine
 from app.services import currency_service
+from app.upload_limits import UploadBodyLimitMiddleware
 
 logger = logging.getLogger("erp_lite")
 
@@ -82,6 +83,7 @@ def create_app(*, verify_db: bool = True) -> FastAPI:
         allow_headers=["*"],
     )
     app.include_router(api_router, prefix="/api/v1")
+    app.add_middleware(UploadBodyLimitMiddleware)
 
     @app.get("/healthz", tags=["health"])
     def healthz() -> dict[str, str]:

@@ -191,7 +191,9 @@ def _journal(
         rows_created=loaded,
         rows_updated=replaced,
         rows_skipped=0,
-        rows_failed=len(problems),
+        # Файл со списком проблем не загружается целиком: отклонены все его
+        # строки, а не только те, что попали в текст ошибки.
+        rows_failed=rows_total if problems else 0,
         message="; ".join(message),
     )
     db.add(session)

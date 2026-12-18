@@ -2,6 +2,7 @@
 
 import uuid
 from datetime import date
+from decimal import Decimal
 from io import BytesIO
 
 from fastapi.testclient import TestClient
@@ -345,7 +346,9 @@ def test_linked_positions_are_not_deleted(client: TestClient, login, db_session:
     batch = Batch(batch_number="B-1", batch_date=date(2026, 10, 1))
     db_session.add(batch)
     db_session.flush()
-    db_session.add(BatchItem(batch_id=batch.id, product_id=uuid.UUID(product_id)))
+    db_session.add(
+        BatchItem(batch_id=batch.id, product_id=uuid.UUID(product_id), quantity=Decimal("1"))
+    )
     db_session.commit()
 
     replacement = xlsx(NOMENCLATURE_HEADER, ("ТОВ2", "Новая", "кг", "Сырье (10.01)"))

@@ -1,5 +1,6 @@
-import { render, screen, waitFor } from '@testing-library/react'
+import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { useState } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Product } from './api'
 import { mockApi } from './apiMock'
@@ -37,6 +38,18 @@ function putBody(): string {
   return String(call?.[1]?.body ?? '')
 }
 
+function DialogHost() {
+  const [open, setOpen] = useState(false)
+  return (
+    <div>
+      <button type="button" onClick={() => setOpen(true)}>
+        Открыть список
+      </button>
+      {open ? <ClientProductsDialog client={CLIENT} onClose={() => setOpen(false)} /> : null}
+    </div>
+  )
+}
+
 describe('ClientProductsDialog', () => {
   it('добавляет и убирает позиции, сохраняет новый список', async () => {
     const user = userEvent.setup()
@@ -61,7 +74,12 @@ describe('ClientProductsDialog', () => {
     await user.click(screen.getByRole('button', { name: 'Сохранить' }))
 
     await waitFor(() => expect(onSaved).toHaveBeenCalledWith([P2]))
-    expect(JSON.parse(putBody())).toEqual({ product_ids: ['p2'] })
+    // Вместе с новым списком отправляем тот, который видели: сервер не даст
+    // затереть правки, сделанные другим окном.
+    expect(JSON.parse(putBody())).toEqual({
+      product_ids: ['p2'],
+      expected_product_ids: ['p1'],
+    })
   })
 
   it('показывает пустой список и подсказывает добавить позиции', async () => {
@@ -73,5 +91,40 @@ describe('ClientProductsDialog', () => {
 
     expect(await screen.findByTestId('client-products-empty')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Сохранить' })).toBeEnabled()
+  })
+
+  it('забирает фокус, держит Tab внутри, закрывается Escape и возвращает фокус', async () => {
+    const user = userEvent.setup()
+    mockApi({
+      'GET /api/v1/counterparties/c1/products': { body: [P1] },
+      '/api/v1/products': { body: [P1, P2] },
+    })
+    render(<DialogHost />)
+
+    const opener = screen.getByRole('button', { name: 'Открыть список' })
+    await user.click(opener)
+    const dialog = await screen.findByTestId('client-products-dialog')
+    expect(dialog).toContainElement(document.activeElement as HTMLElement)
+
+    const first = screen.getByLabelText('Добавить позицию в список клиента')
+    await waitFor(() => expect(first).toHaveFocus())
+
+    // Tab с последнего элемента возвращается к первому.
+    const save = screen.getByRole('button', { name: 'Сохранить' })
+    act(() => {
+      save.focus()
+    })
+    await user.tab()
+    expect(first).toHaveFocus()
+
+    // Shift+Tab с первого — обратно к последнему.
+    await user.tab({ shift: true })
+    expect(save).toHaveFocus()
+
+    await user.keyboard('{Escape}')
+    await waitFor(() => {
+      expect(screen.queryByTestId('client-products-dialog')).toBeNull()
+    })
+    expect(opener).toHaveFocus()
   })
 })

@@ -96,7 +96,9 @@ class BatchExpenseCreate(BaseModel):
     currency: Literal["RUB", "USD"] = Field(
         default="RUB", description="Валюта расхода: только RUB или USD"
     )
-    amount_currency: Decimal = Field(ge=0, description="Сумма расхода в его валюте")
+    amount_currency: Decimal = Field(
+        ge=0, max_digits=15, decimal_places=2, description="Сумма расхода в его валюте"
+    )
 
 
 class BatchItemCreate(BaseModel):
@@ -110,14 +112,26 @@ class BatchItemCreate(BaseModel):
     product_name: str | None = None
     product_kind: str = "material"
     unit: str = "шт"
-    quantity: Decimal = Field(gt=0)
+    quantity: Decimal = Field(gt=0, max_digits=15, decimal_places=3)
     unit_price_currency: Decimal = Field(
-        default=Decimal("0"), ge=0, description="Стоимость единицы в валюте партии"
+        default=Decimal("0"),
+        ge=0,
+        max_digits=15,
+        decimal_places=4,
+        description="Стоимость единицы в валюте партии",
     )
-    duty_percent: Decimal = Field(default=Decimal("0"), ge=0, le=100, description="Пошлина, %")
-    vat_percent: Decimal = Field(default=Decimal("22"), ge=0, le=100, description="НДС, %")
+    duty_percent: Decimal = Field(
+        default=Decimal("0"), ge=0, le=100, max_digits=9, decimal_places=4, description="Пошлина, %"
+    )
+    vat_percent: Decimal = Field(
+        default=Decimal("22"), ge=0, le=100, max_digits=9, decimal_places=4, description="НДС, %"
+    )
     risk_unit_currency: Decimal = Field(
-        default=Decimal("0"), ge=0, description="Risk за единицу в валюте партии"
+        default=Decimal("0"),
+        ge=0,
+        max_digits=15,
+        decimal_places=4,
+        description="Risk за единицу в валюте партии",
     )
     purchase_plan_item_id: uuid.UUID | None = Field(
         default=None,
@@ -129,8 +143,10 @@ class BatchPaymentCreate(BaseModel):
     """Валютный платёж: закрывает инвойс или Risk, курс фиксируется навсегда."""
 
     payment_date: date
-    amount_currency: Decimal = Field(gt=0)
-    exchange_rate: Decimal = Field(gt=0, description="Курс платежа, фиксируется навсегда")
+    amount_currency: Decimal = Field(gt=0, max_digits=15, decimal_places=2)
+    exchange_rate: Decimal = Field(
+        gt=0, max_digits=15, decimal_places=6, description="Курс платежа, фиксируется навсегда"
+    )
     auto_rate: bool = Field(
         default=False,
         description="Курс подставлен автокурсом (ЦБ на день + 8 %), а не введён вручную",
@@ -156,7 +172,11 @@ class BatchCreate(BaseModel):
         default=None, description="Наименование, если поставщик не из справочника"
     )
     current_exchange_rate: Decimal | None = Field(
-        default=None, gt=0, description="Если не указан, берётся курс ЦБ на дату"
+        default=None,
+        gt=0,
+        max_digits=15,
+        decimal_places=6,
+        description="Если не указан, берётся курс ЦБ на дату",
     )
     auto_rate: bool = Field(default=True, description="Разрешить запрос курса с сайта ЦБ")
     comment: str | None = None
@@ -177,12 +197,25 @@ class BatchCustomsIn(BaseModel):
     """
 
     customs_date: date = Field(description="Дата таможенной очистки (не дата прихода)")
-    rate: Decimal = Field(gt=0, description="Курс на дату растаможки, фиксируется навсегда")
+    rate: Decimal = Field(
+        gt=0,
+        max_digits=15,
+        decimal_places=6,
+        description="Курс на дату растаможки, фиксируется навсегда",
+    )
     duty_rub: Decimal | None = Field(
-        default=None, ge=0, description="Пошлина, ₽: пусто — считать по процентам строк"
+        default=None,
+        ge=0,
+        max_digits=15,
+        decimal_places=2,
+        description="Пошлина, ₽: пусто — считать по процентам строк",
     )
     vat_rub: Decimal | None = Field(
-        default=None, ge=0, description="НДС, ₽: пусто — считать по процентам строк"
+        default=None,
+        ge=0,
+        max_digits=15,
+        decimal_places=2,
+        description="НДС, ₽: пусто — считать по процентам строк",
     )
 
 
@@ -305,4 +338,8 @@ class StockRowOut(BaseModel):
     quantity_on_hand: Decimal
     unit_cost: Decimal
     value_rub: Decimal
+    price_missing: bool = Field(
+        default=False,
+        description="У строки есть остаток, но цена не заполнена — стоимость не считается",
+    )
     snapshot_date: date | None

@@ -16,6 +16,7 @@ from decimal import Decimal
 from typing import TYPE_CHECKING
 
 from sqlalchemy import (
+    CheckConstraint,
     DateTime,
     ForeignKey,
     Integer,
@@ -62,6 +63,8 @@ class MonthlySalesPlan(Base):
             "manager_id",
             name="monthly_sales_plan_year_month_manager",
         ),
+        CheckConstraint("month >= 1 AND month <= 12", name="monthly_sales_plan_month"),
+        CheckConstraint("status IN ('draft', 'approved')", name="monthly_sales_plan_status"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
@@ -110,6 +113,10 @@ class MonthlySalesPlanItem(Base):
             "client_id",
             "product_id",
             name="monthly_sales_plan_item_client_product",
+        ),
+        CheckConstraint("quantity >= 0", name="monthly_plan_item_quantity_nonnegative"),
+        CheckConstraint(
+            "annual_quantity >= 0", name="monthly_plan_item_annual_quantity_nonnegative"
         ),
     )
 

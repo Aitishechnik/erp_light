@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useMemo, useState } from 'react'
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   acknowledgePurchasePlanSource,
   approvePurchasePlan,
@@ -742,6 +742,10 @@ export function PurchasePlanPage({ user, focus }: { user: SessionUser; focus?: s
   const [products, setProducts] = useState<Product[]>([])
   const [countries, setCountries] = useState<Country[]>([])
   const [drafts, setDrafts] = useState<DraftRow[]>([])
+  /** Слепок сохранённых строк: по нему видно, есть ли несохранённые правки. */
+  const [baseline, setBaseline] = useState('[]')
+  const dirtyRef = useRef(false)
+  const appliedFocusRef = useRef<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [rejectReason, setRejectReason] = useState('')
@@ -760,6 +764,8 @@ export function PurchasePlanPage({ user, focus }: { user: SessionUser; focus?: s
   )
 
   const plan = plans.find((row) => row.year === year) ?? null
+  const dirty = plan !== null && JSON.stringify(drafts) !== baseline
+  dirtyRef.current = dirty
   const isEditor = can(user, 'purchase_plan', 'edit')
   const isPurchaser = isEditor
   const isExecutive = can(user, 'purchase_plan', 'approve')
@@ -797,7 +803,17 @@ export function PurchasePlanPage({ user, focus }: { user: SessionUser; focus?: s
   }, [reload])
 
   useEffect(() => {
-    setDrafts(plan ? draftsFromPlan(plan) : [])
+    if (!plan) {
+      setDrafts([])
+      setBaseline('[]')
+      setRejectReason('')
+      return
+    }
+    // Смена года/перезагрузка не должна молча перетереть несохранённые строки.
+    if (dirtyRef.current) return
+    const next = draftsFromPlan(plan)
+    setDrafts(next)
+    setBaseline(JSON.stringify(next))
     setRejectReason('')
   }, [plan])
 
@@ -940,12 +956,72 @@ export function PurchasePlanPage({ user, focus }: { user: SessionUser; focus?: s
     return items
   }
 
-  const save = () => {
-    if (!plan) return
+  /** Сохранить строки на сервер. false — проверка или сервер не пропустили данные. */
+  const persistDrafts = async (): Promise<boolean> => {
+    if (!plan) return true
     const items = collectItems()
-    if (items)
-      void run(() => savePurchasePlanItems(plan.id, items, plan.updated_at), 'План сохранён')
+    if (!items) return false
+    setBusy(true)
+    setError(null)
+    try {
+      await savePurchasePlanItems(plan.id, items, plan.updated_at)
+      // Сейчас строки на сервере совпадают с экраном — снимаем признак правок.
+      setBaseline(JSON.stringify(drafts))
+      return true
+    } catch (err) {
+      setError(errorMessage(err))
+      return false
+    } finally {
+      setBusy(false)
+    }
   }
+
+  const save = async () => {
+    if (!plan) return
+    if (!(await persistDrafts())) return
+    await reload()
+    setError(null)
+  }
+
+  /** Сменить год: при несохранённых правках сначала сохранить их. */
+  const switchYear = async (next: number) => {
+    if (next === year) return
+    if (dirtyRef.current) {
+      if (!(await persistDrafts())) return
+      await reload()
+    }
+    setError(null)
+    setYear(next)
+  }
+
+  /** Принять изменения плана продаж, не потеряв несохранённые строки сырья. */
+  const acknowledgeSource = async () => {
+    if (!plan) return
+    if (dirtyRef.current) {
+      if (!(await persistDrafts())) return
+      await reload()
+    }
+    await run(
+      () => acknowledgePurchasePlanSource(plan.id),
+      'Изменения плана продаж приняты к сведению',
+    )
+  }
+
+  // Год по ссылке из сообщения может смениться уже после открытия страницы.
+  useEffect(() => {
+    if (!focus || focus.length === 0) return
+    const key = focus.join('/')
+    if (appliedFocusRef.current === key) return
+    appliedFocusRef.current = key
+    const nextFocusYear = Number(focus[0])
+    if (!Number.isFinite(nextFocusYear) || nextFocusYear === year) return
+    if (dirty) {
+      setError('Есть несохранённые изменения плана закупок — сохраните их перед сменой года')
+      appliedFocusRef.current = null
+      return
+    }
+    setYear(nextFocusYear)
+  }, [focus, year, dirty])
 
   const submit = () => {
     if (!plan) return
@@ -967,6 +1043,7 @@ export function PurchasePlanPage({ user, focus }: { user: SessionUser; focus?: s
     // Иначе несохранённые правки молча терялись, а отправлялась старая версия.
     void run(async () => {
       await savePurchasePlanItems(plan.id, items, plan.updated_at)
+      setBaseline(JSON.stringify(drafts))
       await submitPurchasePlan(plan.id)
     }, 'План отправлен на согласование')
   }
@@ -1022,7 +1099,7 @@ export function PurchasePlanPage({ user, focus }: { user: SessionUser; focus?: s
             aria-label="Предыдущий год"
             disabled={busy}
             onClick={() => {
-              setYear(year - 1)
+              void switchYear(year - 1)
             }}
           >
             ←
@@ -1033,7 +1110,7 @@ export function PurchasePlanPage({ user, focus }: { user: SessionUser; focus?: s
             aria-label="Следующий год"
             disabled={busy}
             onClick={() => {
-              setYear(year + 1)
+              void switchYear(year + 1)
             }}
           >
             →
@@ -1173,12 +1250,7 @@ export function PurchasePlanPage({ user, focus }: { user: SessionUser; focus?: s
                             className="primary"
                             disabled={busy}
                             data-testid="source-ack"
-                            onClick={() =>
-                              void run(
-                                () => acknowledgePurchasePlanSource(plan.id),
-                                'Изменения плана продаж приняты к сведению',
-                              )
-                            }
+                            onClick={() => void acknowledgeSource()}
                           >
                             Принять к сведению
                           </button>
@@ -1222,7 +1294,12 @@ export function PurchasePlanPage({ user, focus }: { user: SessionUser; focus?: s
 
               <div className="toolbar">
                 {canEdit ? (
-                  <button type="button" className="primary" disabled={busy} onClick={save}>
+                  <button
+                    type="button"
+                    className="primary"
+                    disabled={busy}
+                    onClick={() => void save()}
+                  >
                     Сохранить
                   </button>
                 ) : null}
@@ -1245,7 +1322,7 @@ export function PurchasePlanPage({ user, focus }: { user: SessionUser; focus?: s
                     type="button"
                     className="primary"
                     disabled={busy || plan.source.state === 'changed'}
-                    onClick={() => run(() => approvePurchasePlan(plan.id), 'План утверждён')}
+                    onClick={() => void run(() => approvePurchasePlan(plan.id), 'План утверждён')}
                   >
                     Утвердить
                   </button>

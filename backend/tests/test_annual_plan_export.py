@@ -84,3 +84,29 @@ def test_positions_xlsx_aggregates_products_and_checks_access(
 
     login("import")
     assert client.get(f"/api/v1/annual-sales-plans/{YEAR}/positions.xlsx").status_code == 403
+
+
+def test_positions_xlsx_neutralizes_formula_like_product_text(
+    client: TestClient,
+    login,
+    db_session: Session,
+) -> None:
+    product = Product(
+        code="=1+1",
+        name='=WEBSERVICE("https://example.invalid")',
+        kind="finished",
+        unit="шт",
+    )
+    client_row = Counterparty(name="ООО Ромашка", name_key="ооо ромашка", is_customer=True)
+    db_session.add_all([product, client_row])
+    db_session.commit()
+    _approved_plan(client, login, "sales", [_item(product, client_row, "1.000")])
+
+    login("commercial")
+    response = client.get(f"/api/v1/annual-sales-plans/{YEAR}/positions.xlsx")
+    assert response.status_code == 200, response.text
+    sheet = load_workbook(BytesIO(response.content)).active
+    assert sheet["A2"].value == "'=1+1"
+    assert sheet["B2"].value == '\'=WEBSERVICE("https://example.invalid")'
+    assert sheet["A2"].data_type == "s"
+    assert sheet["B2"].data_type == "s"

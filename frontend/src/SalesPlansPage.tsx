@@ -371,12 +371,16 @@ export function SalesPlansPage({ user, focus }: { user: SessionUser; focus?: str
   const [mode, setMode] = useState<'year' | 'month'>('year')
   const [saveState, setSaveState] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle')
   const [savedAt, setSavedAt] = useState<Date | null>(null)
+  /** Есть несохранённые правки помесячного плана: год нельзя менять молча. */
+  const [monthlyDirty, setMonthlyDirty] = useState(false)
 
   const draftsRef = useRef<Drafts>({})
   const clientsRef = useRef<Counterparty[]>([])
   const planRef = useRef<SalesPlan | null>(null)
   const hydratedPlanIdRef = useRef<string | null>(null)
   const skipHydrateRef = useRef<string | null>(null)
+  const selectedIdRef = useRef<string | null>(selectedId)
+  const appliedFocusRef = useRef<string | null>(null)
   const dirtyRevisionRef = useRef(0)
   const savedRevisionRef = useRef(0)
   const canEditRef = useRef(false)
@@ -407,9 +411,12 @@ export function SalesPlansPage({ user, focus }: { user: SessionUser; focus?: str
     try {
       const loaded = await fetchSalesPlans()
       setPlans(loaded)
-      setSelectedId((current) =>
-        current && loaded.some((row) => row.id === current) ? current : (loaded[0]?.id ?? null),
-      )
+      setSelectedId((current) => {
+        const next =
+          current && loaded.some((row) => row.id === current) ? current : (loaded[0]?.id ?? null)
+        selectedIdRef.current = next
+        return next
+      })
     } catch (err) {
       setError(errorMessage(err))
     }
@@ -475,6 +482,9 @@ export function SalesPlansPage({ user, focus }: { user: SessionUser; focus?: str
 
   useEffect(() => {
     planRef.current = plan
+    // Флаг «не перезаписывать ввод» относится только к тому плану, который
+    // сейчас выбран. При смене плана старый флаг нельзя переносить на новый.
+    if (!plan || hydratedPlanIdRef.current !== plan.id) skipHydrateRef.current = null
     if (plan && skipHydrateRef.current === plan.id) {
       // Это ответ автосохранения, а не другой план: не перетираем то, что
       // человек успел изменить, пока запрос летел.
@@ -498,6 +508,10 @@ export function SalesPlansPage({ user, focus }: { user: SessionUser; focus?: str
   useEffect(() => {
     clientsRef.current = clients
   }, [clients])
+
+  useEffect(() => {
+    selectedIdRef.current = selectedId
+  }, [selectedId])
 
   useEffect(() => {
     canEditRef.current = canEdit
@@ -526,8 +540,12 @@ export function SalesPlansPage({ user, focus }: { user: SessionUser; focus?: str
           payload.rows,
           payload.clients,
         )
-        savedRevisionRef.current = revision
-        skipHydrateRef.current = updated.id
+        // Ответ мог прийти уже после того, как человек ушёл на другой план:
+        // тогда это не «наш» ответ, и глотать гидратацию нельзя.
+        if (selectedIdRef.current === updated.id) {
+          savedRevisionRef.current = revision
+          skipHydrateRef.current = updated.id
+        }
         setPlans((current) => current.map((row) => (row.id === updated.id ? updated : row)))
         setSaveState('saved')
         setSavedAt(new Date())
@@ -546,6 +564,99 @@ export function SalesPlansPage({ user, focus }: { user: SessionUser; focus?: str
     )
     return task
   }, [])
+
+  /** Дождаться сохранения текущего плана; false — сохранение не удалось. */
+  const flushSave = useCallback(async (): Promise<boolean> => {
+    await saveChainRef.current
+    const currentPlan = planRef.current
+    if (!currentPlan || !canEditRef.current) return true
+    if (dirtyRevisionRef.current === savedRevisionRef.current) return true
+    return requestSave(true)
+  }, [requestSave])
+
+  /** Сменить план только после успешного сохранения текущего. */
+  const switchPlan = async (id: string) => {
+    if (id === selectedIdRef.current) return
+    const saved = await flushSave()
+    if (!saved) return
+    selectedIdRef.current = id
+    setSelectedId(id)
+  }
+
+  /** Сменить год: в годовом плане — дождаться сохранения, в помесячном — не потерять ввод. */
+  const changeYear = async (next: number) => {
+    if (next === year) return
+    if (mode === 'month') {
+      if (monthlyDirty) {
+        setError('Есть несохранённые изменения помесячного плана — сохраните их перед сменой года')
+        return
+      }
+      setError(null)
+      setYear(next)
+      return
+    }
+    const saved = await flushSave()
+    if (!saved) return
+    setError(null)
+    setYear(next)
+  }
+
+  /** Переключение «Год / Месяц» не должно выбрасывать несохранённые правки. */
+  const changeMode = async (next: 'year' | 'month') => {
+    if (next === mode) return
+    if (mode === 'month') {
+      if (monthlyDirty) {
+        setError(
+          'Есть несохранённые изменения помесячного плана — сохраните их перед переходом к году',
+        )
+        return
+      }
+    } else {
+      const saved = await flushSave()
+      if (!saved) return
+    }
+    setError(null)
+    setMode(next)
+  }
+
+  // Переход по ссылке из журнала может прийти уже после открытия страницы.
+  // Это тоже смена контекста: сначала сохраняем то, что ввели.
+  useEffect(() => {
+    if (!focus || focus.length === 0) return
+    const key = focus.join('/')
+    if (appliedFocusRef.current === key) return
+    appliedFocusRef.current = key
+    const nextYear = focus[0] ? Number(focus[0]) : null
+    const nextPlanId = focus[1] ?? null
+    const yearDiffers = nextYear !== null && nextYear !== year
+    const planDiffers = nextPlanId !== null && nextPlanId !== selectedId
+    if (!yearDiffers && !planDiffers) return
+    if (mode === 'month' && yearDiffers && monthlyDirty) {
+      setError('Есть несохранённые изменения помесячного плана — сохраните их перед сменой года')
+      appliedFocusRef.current = null
+      return
+    }
+    let cancelled = false
+    const apply = async () => {
+      if (mode === 'year') {
+        const saved = await flushSave()
+        if (cancelled || !saved) {
+          appliedFocusRef.current = null
+          return
+        }
+      }
+      if (cancelled) return
+      if (yearDiffers && nextYear !== null) setYear(nextYear)
+      if (planDiffers && nextPlanId !== null) {
+        selectedIdRef.current = nextPlanId
+        setSelectedId(nextPlanId)
+      }
+    }
+    void apply()
+    return () => {
+      cancelled = true
+    }
+  }, [focus, year, selectedId, mode, monthlyDirty, flushSave])
 
   // Каждое изменение черновика уходит на сервер само: добавление клиента,
   // позиции и ввод количеств. Пауза в наборе склеивает символы в один запрос.
@@ -606,6 +717,19 @@ export function SalesPlansPage({ user, focus }: { user: SessionUser; focus?: str
     } finally {
       setBusy(false)
     }
+  }
+
+  /** Новый план становится выбранным только после сохранения текущего. */
+  const createPlan = async (forManager?: string) => {
+    const saved = await flushSave()
+    if (!saved) return
+    await run(async () => {
+      const created = forManager
+        ? await createSalesPlan(year, forManager)
+        : await createSalesPlan(year)
+      selectedIdRef.current = created.id
+      setSelectedId(created.id)
+    })
   }
 
   const editable = plan?.editable_months ?? []
@@ -991,17 +1115,35 @@ export function SalesPlansPage({ user, focus }: { user: SessionUser; focus?: str
             предлагаются только его позиции — список настраивается кнопкой «Настроить список».
           </PageHelp>
           <div className="toolbar">
-            <button type="button" onClick={() => setYear(year - 1)} aria-label="Предыдущий год">
+            <button
+              type="button"
+              onClick={() => void changeYear(year - 1)}
+              aria-label="Предыдущий год"
+            >
               ←
             </button>
             <strong>{year}</strong>
-            <button type="button" onClick={() => setYear(year + 1)} aria-label="Следующий год">
+            <button
+              type="button"
+              onClick={() => void changeYear(year + 1)}
+              aria-label="Следующий год"
+            >
               →
             </button>
           </div>
         </header>
-        <PlanModeTabs mode={mode} onChange={setMode} />
-        <MonthlyPlanTab user={user} year={year} managers={managers} />
+        <PlanModeTabs mode={mode} onChange={(next) => void changeMode(next)} />
+        {error ? (
+          <p className="error" role="alert">
+            {error}
+          </p>
+        ) : null}
+        <MonthlyPlanTab
+          user={user}
+          year={year}
+          managers={managers}
+          onDirtyChange={setMonthlyDirty}
+        />
       </section>
     )
   }
@@ -1017,11 +1159,19 @@ export function SalesPlansPage({ user, focus }: { user: SessionUser; focus?: str
           позиции — список настраивается кнопкой «Настроить список».
         </PageHelp>
         <div className="toolbar">
-          <button type="button" onClick={() => setYear(year - 1)} aria-label="Предыдущий год">
+          <button
+            type="button"
+            onClick={() => void changeYear(year - 1)}
+            aria-label="Предыдущий год"
+          >
             ←
           </button>
           <strong data-testid="plan-year">{year}</strong>
-          <button type="button" onClick={() => setYear(year + 1)} aria-label="Следующий год">
+          <button
+            type="button"
+            onClick={() => void changeYear(year + 1)}
+            aria-label="Следующий год"
+          >
             →
           </button>
           <span className="sep" />
@@ -1043,11 +1193,7 @@ export function SalesPlansPage({ user, focus }: { user: SessionUser; focus?: str
                 type="button"
                 className="primary"
                 disabled={busy || !managerId}
-                onClick={() =>
-                  run(() =>
-                    createSalesPlan(year, managerId).then((created) => setSelectedId(created.id)),
-                  )
-                }
+                onClick={() => void createPlan(managerId)}
               >
                 Создать план на {year}
               </button>
@@ -1057,9 +1203,7 @@ export function SalesPlansPage({ user, focus }: { user: SessionUser; focus?: str
               type="button"
               className="primary"
               disabled={busy}
-              onClick={() =>
-                run(() => createSalesPlan(year).then((created) => setSelectedId(created.id)))
-              }
+              onClick={() => void createPlan()}
             >
               Создать свой план на {year}
             </button>
@@ -1067,7 +1211,7 @@ export function SalesPlansPage({ user, focus }: { user: SessionUser; focus?: str
         </div>
       </header>
 
-      <PlanModeTabs mode={mode} onChange={setMode} />
+      <PlanModeTabs mode={mode} onChange={(next) => void changeMode(next)} />
 
       {error ? (
         <p className="error" role="alert">
@@ -1087,7 +1231,7 @@ export function SalesPlansPage({ user, focus }: { user: SessionUser; focus?: str
               key={row.id}
               type="button"
               className={row.id === selectedId ? 'plan-card active' : 'plan-card'}
-              onClick={() => setSelectedId(row.id)}
+              onClick={() => void switchPlan(row.id)}
             >
               <span className="plan-card-title">{row.manager_name}</span>
               <span className={`badge status-${row.status}`}>{row.status_title}</span>
@@ -1646,6 +1790,7 @@ export function SalesPlansPage({ user, focus }: { user: SessionUser; focus?: str
                     aria-label="Название будущей позиции"
                     placeholder="Название без кода 1С"
                     value={futureName}
+                    maxLength={255}
                     onChange={(event) => setFutureName(event.target.value)}
                     disabled={busy}
                   />

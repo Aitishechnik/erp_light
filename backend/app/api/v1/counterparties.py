@@ -163,7 +163,12 @@ def set_counterparty_products(
     """Заменить список номенклатуры клиента целиком."""
     try:
         before = {row.id for row in client_products.list_client_products(db, counterparty_id)}
-        rows = client_products.set_client_products(db, counterparty_id, payload.product_ids)
+        rows = client_products.set_client_products(
+            db,
+            counterparty_id,
+            payload.product_ids,
+            expected_product_ids=payload.expected_product_ids,
+        )
         counterparty = service.get_counterparty(db, counterparty_id)
     except DirectoryError as exc:
         raise _fail(exc) from exc

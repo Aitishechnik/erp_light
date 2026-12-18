@@ -11,7 +11,7 @@ from __future__ import annotations
 import uuid
 from datetime import datetime
 
-from sqlalchemy import DateTime, ForeignKey, String, Uuid, func
+from sqlalchemy import CheckConstraint, DateTime, ForeignKey, String, Uuid, func
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -22,6 +22,7 @@ class RolePermission(Base):
     """Настройка одного блока прав для одного уровня доступа."""
 
     __tablename__ = "role_permissions"
+    __table_args__ = (CheckConstraint("scope IN ('own', 'all')", name="role_permission_scope"),)
 
     role: Mapped[str] = mapped_column(String(32), primary_key=True)
     block: Mapped[str] = mapped_column(String(32), primary_key=True)

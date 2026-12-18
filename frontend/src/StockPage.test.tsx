@@ -64,4 +64,28 @@ describe('StockPage', () => {
     expect(value).toHaveAttribute('aria-sort', 'descending')
     expect(batches()).toEqual(['ИТ-2027-0001', 'ИТ-2027-0002'])
   })
+
+  it('показывает предупреждение у остатка без цены', async () => {
+    mockApi({
+      '/api/v1/stock': {
+        body: [
+          {
+            ...ROWS[0],
+            batch_item_id: 'i-zero',
+            product_code: 'ZERO',
+            product_name: 'Без цены',
+            quantity_on_hand: '5.000',
+            unit_cost: '0.00',
+            value_rub: '0.00',
+            price_missing: true,
+          },
+        ],
+      },
+    })
+    render(<StockPage />)
+    const warning = await screen.findByTestId('price-missing')
+    expect(warning).toHaveAttribute('title', 'Цена не заполнена')
+    expect(screen.getByTestId('price-missing-hint')).toHaveTextContent('цена не заполнена')
+    expect(screen.getByText('Без цены')).toBeInTheDocument()
+  })
 })

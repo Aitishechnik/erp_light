@@ -35,7 +35,7 @@ from app.services.batch_service import (
 )
 from app.services.currency_service import RateError
 from app.services.customs_service import apply_customs, cancel_customs
-from app.services.import_service import ImportDataError
+from app.services.import_service import MAX_FILE_SIZE, ImportDataError
 
 router = APIRouter(tags=["batches"])
 
@@ -228,7 +228,11 @@ def import_batch_items(
             "У поступления уже есть платежи: их суммы считались от прежних позиций. "
             "Удалите платежи, чтобы заменить позиции из файла.",
         )
-    content = file.file.read()
+    content = file.file.read(MAX_FILE_SIZE + 1)
+    if len(content) > MAX_FILE_SIZE:
+        raise HTTPException(
+            status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "Файл больше 10 МБ — выгрузку нужно разделить"
+        )
     try:
         report = batch_import_service.import_items(
             db, batch, file.filename or "без имени.xlsx", content

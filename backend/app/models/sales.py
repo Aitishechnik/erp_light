@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import (
     JSON,
+    CheckConstraint,
     DateTime,
     ForeignKey,
     Integer,
@@ -50,6 +51,7 @@ class SalesFact(Base):
             "product_id",
             name="sales_fact_month_client_product",
         ),
+        CheckConstraint("month >= 1 AND month <= 12", name="sales_fact_month"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
@@ -101,6 +103,9 @@ class SalesFactUnmatched(Base):
     """
 
     __tablename__ = "sales_fact_unmatched"
+    __table_args__ = (
+        CheckConstraint("month >= 1 AND month <= 12", name="sales_fact_unmatched_month"),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
     import_session_id: Mapped[uuid.UUID | None] = mapped_column(
@@ -190,6 +195,7 @@ class DeviationReason(Base):
             "product_id",
             name="deviation_reason_month_client_product",
         ),
+        CheckConstraint("month >= 1 AND month <= 12", name="deviation_reason_month"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
@@ -246,7 +252,11 @@ class MonthResult(Base):
     """
 
     __tablename__ = "month_results"
-    __table_args__ = (UniqueConstraint("year", "month", name="month_result_year_month"),)
+    __table_args__ = (
+        UniqueConstraint("year", "month", name="month_result_year_month"),
+        CheckConstraint("month >= 1 AND month <= 12", name="month_result_month"),
+        CheckConstraint("version >= 0", name="month_result_version_nonnegative"),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
     year: Mapped[int] = mapped_column(Integer, nullable=False, index=True)
@@ -292,6 +302,7 @@ class MonthResultSnapshot(Base):
     __tablename__ = "month_result_snapshots"
     __table_args__ = (
         UniqueConstraint("month_result_id", "version", name="month_snapshot_version"),
+        CheckConstraint("version >= 0", name="month_snapshot_version_nonnegative"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
@@ -315,3 +326,49 @@ class MonthResultSnapshot(Base):
 
     closed_by: Mapped[User | None] = relationship(foreign_keys=[closed_by_id])
     month_result: Mapped[MonthResult] = relationship(back_populates="snapshots")
+
+
+class MonthTransferLink(Base):
+    """Какой перенос недобора уже создан по версии снимка месяца.
+
+    Пока открытая корректировка не утверждена, её можно найти обычным запросом.
+    После утверждения она перестаёт быть «открытой», и без этой записи повторное
+    нажатие создало бы вторую корректировку уже от увеличенного плана.
+    """
+
+    __tablename__ = "month_transfer_links"
+    __table_args__ = (
+        UniqueConstraint(
+            "month_result_id",
+            "snapshot_version",
+            "manager_id",
+            name="month_transfer_link_snapshot_manager",
+        ),
+        CheckConstraint(
+            "target_month >= 1 AND target_month <= 12",
+            name="month_transfer_link_target_month",
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    month_result_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid,
+        ForeignKey("month_results.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    snapshot_version: Mapped[int] = mapped_column(Integer, nullable=False)
+    manager_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("users.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    target_year: Mapped[int] = mapped_column(Integer, nullable=False)
+    target_month: Mapped[int] = mapped_column(Integer, nullable=False)
+    correction_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid,
+        ForeignKey("sales_plan_corrections.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )

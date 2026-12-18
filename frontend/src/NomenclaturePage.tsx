@@ -1,5 +1,6 @@
 import { type FormEvent, memo, useCallback, useEffect, useMemo, useState } from 'react'
 import {
+  can,
   createProduct,
   errorMessage,
   fetchProduct,
@@ -8,6 +9,7 @@ import {
   PRODUCT_KIND_LABELS,
   PRODUCT_KINDS,
   type Product,
+  type SessionUser,
   updateProduct,
 } from './api'
 import { PageHelp } from './PageHelp'
@@ -28,11 +30,13 @@ const ProductRow = memo(function ProductRow({
   product,
   busy,
   focused,
+  canEdit,
   onToggle,
 }: {
   product: Product
   busy: boolean
   focused: boolean
+  canEdit: boolean
   onToggle: (product: Product) => void
 }) {
   return (
@@ -47,15 +51,17 @@ const ProductRow = memo(function ProductRow({
         </span>
       </td>
       <td>
-        <button type="button" className="mini" disabled={busy} onClick={() => onToggle(product)}>
-          {product.is_active ? 'Отключить' : 'Включить'}
-        </button>
+        {canEdit ? (
+          <button type="button" className="mini" disabled={busy} onClick={() => onToggle(product)}>
+            {product.is_active ? 'Отключить' : 'Включить'}
+          </button>
+        ) : null}
       </td>
     </tr>
   )
 })
 
-export function NomenclaturePage({ focusId }: { focusId?: string }) {
+export function NomenclaturePage({ user, focusId }: { user: SessionUser; focusId?: string }) {
   const [rows, setRows] = useState<Product[]>([])
   const [form, setForm] = useState(EMPTY_FORM)
   const [kindFilter, setKindFilter] = useState('')
@@ -66,6 +72,7 @@ export function NomenclaturePage({ focusId }: { focusId?: string }) {
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [loading, setLoading] = useState(true)
+  const mayEdit = can(user, 'directories', 'edit')
 
   const reload = useCallback(async () => {
     try {
@@ -200,43 +207,52 @@ export function NomenclaturePage({ focusId }: { focusId?: string }) {
         </p>
       ) : null}
 
-      <form className="inline-form" onSubmit={submit}>
-        <input
-          aria-label="Код"
-          placeholder="Код (артикул)"
-          value={form.code}
-          onChange={(event) => setForm({ ...form, code: event.target.value })}
-          required
-        />
-        <input
-          aria-label="Наименование"
-          placeholder="Наименование"
-          value={form.name}
-          onChange={(event) => setForm({ ...form, name: event.target.value })}
-          required
-        />
-        <select
-          aria-label="Вид"
-          value={form.kind}
-          onChange={(event) => setForm({ ...form, kind: event.target.value })}
-        >
-          {PRODUCT_KINDS.map((kind) => (
-            <option key={kind} value={kind}>
-              {PRODUCT_KIND_LABELS[kind]}
-            </option>
-          ))}
-        </select>
-        <input
-          aria-label="Единица"
-          placeholder="Ед."
-          value={form.unit}
-          onChange={(event) => setForm({ ...form, unit: event.target.value })}
-          required
-        />
-        <button type="submit" className="primary" disabled={busy}>
-          Добавить
-        </button>
-      </form>
+      {mayEdit ? (
+        <form className="inline-form" onSubmit={submit}>
+          <input
+            aria-label="Код"
+            placeholder="Код (артикул)"
+            value={form.code}
+            maxLength={64}
+            onChange={(event) => setForm({ ...form, code: event.target.value })}
+            required
+          />
+          <input
+            aria-label="Наименование"
+            placeholder="Наименование"
+            value={form.name}
+            maxLength={255}
+            onChange={(event) => setForm({ ...form, name: event.target.value })}
+            required
+          />
+          <select
+            aria-label="Вид"
+            value={form.kind}
+            onChange={(event) => setForm({ ...form, kind: event.target.value })}
+          >
+            {PRODUCT_KINDS.map((kind) => (
+              <option key={kind} value={kind}>
+                {PRODUCT_KIND_LABELS[kind]}
+              </option>
+            ))}
+          </select>
+          <input
+            aria-label="Единица"
+            placeholder="Ед."
+            value={form.unit}
+            maxLength={16}
+            onChange={(event) => setForm({ ...form, unit: event.target.value })}
+            required
+          />
+          <button type="submit" className="primary" disabled={busy}>
+            Добавить
+          </button>
+        </form>
+      ) : (
+        <p className="status-chip" data-testid="nomenclature-readonly">
+          Только просмотр
+        </p>
+      )}
 
       <div className="toolbar filter-bar">
         <select
@@ -345,6 +361,7 @@ export function NomenclaturePage({ focusId }: { focusId?: string }) {
                     product={product}
                     busy={busy}
                     focused={product.id === focusId}
+                    canEdit={mayEdit}
                     onToggle={toggle}
                   />
                 ))}

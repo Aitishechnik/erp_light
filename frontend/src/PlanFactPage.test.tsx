@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react'
+import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { PlanFactDetail, PlanFactMonth, PlanFactSummary, SessionUser } from './api'
@@ -116,6 +116,23 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
+type Deferred<T> = { promise: Promise<T>; resolve: (value: T) => void }
+
+function deferred<T>(): Deferred<T> {
+  let resolve!: (value: T) => void
+  const promise = new Promise<T>((done) => {
+    resolve = done
+  })
+  return { promise, resolve }
+}
+
+function jsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'Content-Type': 'application/json' },
+  })
+}
+
 describe('tone', () => {
   it('красит любое отклонение по знаку, даже когда плана нет', () => {
     expect(tone(1)).toBe('delta-good')
@@ -155,5 +172,78 @@ describe('PlanFactPage', () => {
 
     const rows = await screen.findAllByText('не пересматривался')
     expect(rows.length).toBeGreaterThan(0)
+  })
+
+  it('раскрывает месяц с клавиатуры: Enter и пробел', async () => {
+    const user = userEvent.setup()
+    mockApi({
+      '/api/v1/plan-fact/2026/4': { body: DETAIL },
+      '/api/v1/plan-fact?year=2026': { body: SUMMARY },
+    })
+    render(<PlanFactPage user={SALES} initialYear={2026} />)
+
+    const button = await screen.findByRole('button', { name: 'Апрель' })
+    button.focus()
+    expect(button).toHaveFocus()
+    await user.keyboard(' ')
+    await waitFor(() => expect(screen.getByText('Курага')).toBeInTheDocument())
+    await user.keyboard('{Enter}')
+    await waitFor(() => expect(screen.queryByText('Курага')).toBeNull())
+  })
+
+  it('при ошибке нового года старую сводку не показывает', async () => {
+    const user = userEvent.setup()
+    mockApi({
+      '/api/v1/plan-fact?year=2026': { body: SUMMARY },
+      '/api/v1/plan-fact?year=2027': { status: 500, body: { detail: 'Сервер недоступен' } },
+    })
+    render(<PlanFactPage user={SALES} initialYear={2026} />)
+
+    expect(await screen.findByText(/12\s*000(,\d+)?\s*кг/)).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Следующий год' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('Сервер недоступен')
+    expect(screen.queryByText(/12\s*000(,\d+)?\s*кг/)).toBeNull()
+  })
+
+  it('поздний ответ детализации прошлого месяца не перебивает новый', async () => {
+    const user = userEvent.setup()
+    const april = deferred<Response>()
+    const firstRow = DETAIL.rows[0]
+    if (!firstRow) throw new Error('в фикстуре нет строк детализации')
+    const may: PlanFactDetail = {
+      ...DETAIL,
+      month: 5,
+      rows: [
+        {
+          ...firstRow,
+          product_name: 'Майский товар',
+          plan_reason: null,
+          fact_reason: null,
+          is_new: true,
+        },
+      ],
+    }
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input)
+        if (url.includes('/api/v1/plan-fact?year=2026')) return jsonResponse(SUMMARY)
+        if (url.includes('/api/v1/plan-fact/2026/4')) return april.promise
+        if (url.includes('/api/v1/plan-fact/2026/5')) return jsonResponse(may)
+        return jsonResponse({ detail: `нет мока для ${url}` }, 404)
+      }),
+    )
+    render(<PlanFactPage user={SALES} initialYear={2026} />)
+
+    const aprilButton = await screen.findByRole('button', { name: 'Апрель' })
+    await user.click(aprilButton)
+    await user.click(screen.getByRole('button', { name: 'Май' }))
+    await waitFor(() => expect(screen.getByText('Майский товар')).toBeInTheDocument())
+
+    await act(async () => {
+      april.resolve(jsonResponse(DETAIL))
+    })
+    expect(screen.getByText('Майский товар')).toBeInTheDocument()
+    expect(screen.queryByText('Изюм')).toBeNull()
   })
 })

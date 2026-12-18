@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   errorMessage,
   fetchClientProducts,
@@ -25,6 +25,15 @@ function sortByCode(rows: Product[]): Product[] {
   return [...rows].sort((left, right) => left.code.localeCompare(right.code, 'ru'))
 }
 
+/** Элементы, между которыми ходит Tab внутри модального окна. */
+function focusableIn(root: HTMLElement): HTMLElement[] {
+  return Array.from(
+    root.querySelectorAll<HTMLElement>(
+      'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+    ),
+  ).filter((element) => !element.hasAttribute('hidden'))
+}
+
 /**
  * Список номенклатуры клиента: какие позиции предлагать ему в планировании.
  *
@@ -41,15 +50,21 @@ export function ClientProductsDialog({
   onSaved?: (products: Product[]) => void
 }) {
   const [assigned, setAssigned] = useState<Product[] | null>(null)
+  const [initialIds, setInitialIds] = useState<string[] | null>(null)
   const [catalog, setCatalog] = useState<Product[]>([])
   const [addValue, setAddValue] = useState('')
   const [filter, setFilter] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const dialogRef = useRef<HTMLDivElement>(null)
+  const previousFocusRef = useRef<HTMLElement | null>(null)
+  const onCloseRef = useRef(onClose)
+  onCloseRef.current = onClose
 
   useEffect(() => {
     let alive = true
     setAssigned(null)
+    setInitialIds(null)
     setCatalog([])
     setAddValue('')
     setFilter('')
@@ -58,17 +73,77 @@ export function ClientProductsDialog({
       .then(([assignedRows, productRows]) => {
         if (!alive) return
         setAssigned(assignedRows)
+        setInitialIds(assignedRows.map((row) => row.id))
         setCatalog(productRows.filter((row) => row.is_active))
       })
       .catch((err: unknown) => {
         if (!alive) return
         setAssigned([])
+        setInitialIds([])
         setError(errorMessage(err))
       })
     return () => {
       alive = false
     }
   }, [client.id])
+
+  // Модальное окно забирает фокус, держит Tab внутри и возвращает его обратно.
+  useEffect(() => {
+    previousFocusRef.current =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null
+    const dialog = dialogRef.current
+    dialog?.focus()
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        onCloseRef.current()
+        return
+      }
+      if (event.key !== 'Tab') return
+      const root = dialogRef.current
+      if (!root) return
+      const items = focusableIn(root)
+      if (items.length === 0) {
+        event.preventDefault()
+        root.focus()
+        return
+      }
+      const first = items[0]
+      const last = items[items.length - 1]
+      if (!first || !last) return
+      const active = document.activeElement
+      if (!(active instanceof HTMLElement) || !root.contains(active)) {
+        event.preventDefault()
+        const target = event.shiftKey ? last : first
+        target.focus()
+        return
+      }
+      if (event.shiftKey && active === first) {
+        event.preventDefault()
+        last.focus()
+      } else if (!event.shiftKey && active === last) {
+        event.preventDefault()
+        first.focus()
+      }
+    }
+    document.addEventListener('keydown', onKeyDown)
+    return () => {
+      document.removeEventListener('keydown', onKeyDown)
+      const previous = previousFocusRef.current
+      if (previous?.isConnected) previous.focus()
+    }
+  }, [])
+
+  // Первое поле становится доступным после загрузки списка — переводим фокус туда.
+  useEffect(() => {
+    if (assigned === null) return
+    const root = dialogRef.current
+    if (!root) return
+    const active = document.activeElement
+    if (active === root || active === document.body) {
+      focusableIn(root)[0]?.focus()
+    }
+  }, [assigned])
 
   const assignedIds = useMemo(() => new Set((assigned ?? []).map((row) => row.id)), [assigned])
   const addOptions = useMemo(
@@ -112,6 +187,7 @@ export function ClientProductsDialog({
       const saved = await saveClientProducts(
         client.id,
         assigned.map((row) => row.id),
+        initialIds ?? undefined,
       )
       onSaved?.(saved)
       onClose()
@@ -125,11 +201,13 @@ export function ClientProductsDialog({
   return (
     <div className="modal-backdrop">
       <div
+        ref={dialogRef}
         className="modal client-products-modal"
         role="dialog"
         aria-modal="true"
         aria-label={`Номенклатура клиента ${client.name}`}
         data-testid="client-products-dialog"
+        tabIndex={-1}
       >
         <h3 className="section-title">
           Номенклатура клиента {client.name}

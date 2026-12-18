@@ -11,6 +11,8 @@ export type StockRow = {
   quantity_on_hand: string
   unit_cost: string
   value_rub: string
+  /** У остатка не заполнена цена: стоимость нулевая, товар нельзя прятать. */
+  price_missing?: boolean
   snapshot_date: string | null
 }
 
@@ -865,6 +867,70 @@ export function counterpartyLabel(row: { name: string; is_future?: boolean }): s
   return row.is_future ? `${row.name} · будущий` : row.name
 }
 
+/** Русские подписи частых полей — чтобы ошибка проверки читалась человеком. */
+const VALIDATION_FIELD_TITLES: Record<string, string> = {
+  name: 'наименование',
+  code: 'код',
+  unit: 'единица',
+  quantity: 'количество',
+  amount: 'сумма',
+  price: 'цена',
+  date: 'дата',
+  inn: 'ИНН',
+}
+
+/**
+ * Текст ошибки проверки FastAPI/Pydantic: detail бывает строкой или массивом
+ * объектов `{loc, msg, type}` — свернуть массив в одну понятную строку.
+ */
+function validationMessage(detail: unknown): string | null {
+  if (typeof detail === 'string') return detail
+  if (!Array.isArray(detail)) return null
+  const parts: string[] = []
+  for (const item of detail) {
+    if (typeof item === 'string') {
+      parts.push(item)
+      continue
+    }
+    if (!item || typeof item !== 'object') continue
+    const row = item as { loc?: unknown; msg?: unknown; type?: unknown; ctx?: unknown }
+    const loc = Array.isArray(row.loc)
+      ? row.loc.filter((part) => part !== 'body' && part !== 'query' && part !== 'path').map(String)
+      : []
+    const type = typeof row.type === 'string' ? row.type : ''
+    const msg = typeof row.msg === 'string' ? row.msg : ''
+    const ctx = row.ctx && typeof row.ctx === 'object' ? (row.ctx as Record<string, unknown>) : {}
+    let text = ''
+    if (type === 'string_too_long') {
+      text = `слишком длинное значение${
+        typeof ctx.max_length === 'number' ? ` (максимум ${ctx.max_length})` : ''
+      }`
+    } else if (type === 'string_too_short') {
+      text = `слишком короткое значение${
+        typeof ctx.min_length === 'number' ? ` (минимум ${ctx.min_length})` : ''
+      }`
+    } else if (type === 'missing') {
+      text = 'обязательное поле'
+    } else if (type === 'greater_than') {
+      text = `значение должно быть больше ${String(ctx.gt ?? '')}`.trim()
+    } else if (type === 'less_than') {
+      text = `значение должно быть меньше ${String(ctx.lt ?? '')}`.trim()
+    } else {
+      text = msg || 'некорректное значение'
+    }
+    // Оставляем и исходный текст проверки: он помогает в логах и поддержке.
+    if (msg && text !== msg) text = `${text} — ${msg}`
+    const field = loc
+      .map((part) => {
+        const title = VALIDATION_FIELD_TITLES[part]
+        return title ? `${title} (${part})` : part
+      })
+      .join('.')
+    parts.push(field ? `${field}: ${text}` : text)
+  }
+  return parts.length ? parts.join('; ') : null
+}
+
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
   const isFormData = init?.body instanceof FormData
   const response = await fetch(url, {
@@ -876,7 +942,8 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
     let detail = `Ошибка запроса: HTTP ${response.status}`
     try {
       const body = (await response.json()) as { detail?: unknown }
-      if (typeof body.detail === 'string') detail = body.detail
+      const described = validationMessage(body.detail)
+      if (described) detail = described
     } catch {
       // Тело не JSON — оставляем общий текст.
     }
@@ -1186,10 +1253,14 @@ export function fetchClientProducts(counterpartyId: string): Promise<Product[]> 
 export function saveClientProducts(
   counterpartyId: string,
   productIds: string[],
+  expectedProductIds?: string[],
 ): Promise<Product[]> {
   return request<Product[]>(`/api/v1/counterparties/${counterpartyId}/products`, {
     method: 'PUT',
-    body: JSON.stringify({ product_ids: productIds }),
+    body: JSON.stringify({
+      product_ids: productIds,
+      ...(expectedProductIds ? { expected_product_ids: expectedProductIds } : {}),
+    }),
   })
 }
 
@@ -1589,8 +1660,12 @@ export type MonthResult = {
   decision: MonthDecision | null
 }
 
-export function fetchMonthResult(year: number, month: number): Promise<MonthResult> {
-  return request<MonthResult>(`/api/v1/month-results?year=${year}&month=${month}`)
+export function fetchMonthResult(
+  year: number,
+  month: number,
+  signal?: AbortSignal,
+): Promise<MonthResult> {
+  return request<MonthResult>(`/api/v1/month-results?year=${year}&month=${month}`, { signal })
 }
 
 /** Сопоставить неопознанную строку файла позиции справочника. */

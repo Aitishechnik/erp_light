@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING
 
 from sqlalchemy import (
     Boolean,
+    CheckConstraint,
     Date,
     DateTime,
     ForeignKey,
@@ -72,6 +73,14 @@ class Task(Base):
     """Задача сотрудника: сроки, приоритет, исполнитель и постановщик."""
 
     __tablename__ = "tasks"
+    __table_args__ = (
+        CheckConstraint("progress >= 0 AND progress <= 100", name="task_progress_range"),
+        CheckConstraint("priority IN ('green', 'yellow', 'red')", name="task_priority"),
+        CheckConstraint(
+            "status IN ('new', 'in_progress', 'postponed', 'done', 'cancelled')",
+            name="task_status",
+        ),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
     title: Mapped[str] = mapped_column(String(255), nullable=False)
@@ -137,6 +146,9 @@ class TaskDependency(Base):
     """Зависимость: задача ждёт завершения другой задачи или её этапа."""
 
     __tablename__ = "task_dependencies"
+    __table_args__ = (
+        CheckConstraint("task_id <> depends_on_task_id", name="task_dependency_not_self"),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
     task_id: Mapped[uuid.UUID] = mapped_column(
@@ -178,6 +190,8 @@ class TaskReport(Base):
             unique=True,
             postgresql_where=text("kind = 'interim' AND step_id IS NOT NULL"),
         ),
+        CheckConstraint("progress >= 0 AND progress <= 100", name="task_report_progress_range"),
+        CheckConstraint("kind IN ('interim', 'final')", name="task_report_kind"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
@@ -211,6 +225,7 @@ class TaskReportFile(Base):
     """Файл, приложенный к отчёту. Сам файл лежит на диске, здесь — описание."""
 
     __tablename__ = "task_report_files"
+    __table_args__ = (CheckConstraint("size_bytes >= 0", name="task_report_file_size_nonnegative"),)
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
     report_id: Mapped[uuid.UUID] = mapped_column(

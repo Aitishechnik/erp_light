@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import uuid
 
-from fastapi import APIRouter, HTTPException, Response, status
+from fastapi import APIRouter, HTTPException, Request, Response, status
 
 from app.api.deps import AdminUser, DbSession
 from app.schemas.auth import UserOut, user_out
 from app.schemas.users import AdminUserIn, AdminUserUpdate, PasswordIn
 from app.services import user_service
+from app.services.auth import SESSION_COOKIE
 from app.services.user_service import UserAdminError
 
 router = APIRouter(tags=["admin-users"])
@@ -65,11 +66,21 @@ def update_user(
 
 @router.post("/admin/users/{user_id}/password", response_model=UserOut)
 def reset_password(
-    user_id: uuid.UUID, payload: PasswordIn, user: AdminUser, db: DbSession
+    user_id: uuid.UUID,
+    payload: PasswordIn,
+    user: AdminUser,
+    request: Request,
+    db: DbSession,
 ) -> UserOut:
     """Сбросить пароль сотруднику; себе админ тоже может сменить пароль."""
     try:
-        updated = user_service.reset_password(db, user, user_id, payload.password)
+        updated = user_service.reset_password(
+            db,
+            user,
+            user_id,
+            payload.password,
+            keep_token=request.cookies.get(SESSION_COOKIE) if user_id == user.id else None,
+        )
     except UserAdminError as exc:
         raise _fail(exc) from exc
     return user_out(updated)

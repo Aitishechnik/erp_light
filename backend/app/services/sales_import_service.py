@@ -35,9 +35,11 @@ from sqlalchemy import delete, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.models.auth import User
 from app.models.counterparties import Counterparty, name_key
 from app.models.domain import ImportSession, Product
 from app.models.sales import ProductAlias, SalesFact, SalesFactUnmatched
+from app.permissions import can_access
 from app.services.import_service import (
     MAX_FILE_SIZE,
     MAX_PROBLEMS,
@@ -46,6 +48,7 @@ from app.services.import_service import (
     Outcome,
     _repair_part_names,
 )
+from app.services.month_lock import lock_month
 
 ZERO = Decimal("0")
 QUANTITY_STEP = Decimal("0.001")
@@ -266,6 +269,11 @@ class _ProductIndex:
         candidates = self.by_key.get(key, [])
         if len(candidates) == 1:
             return ProductMatch(product=candidates[0])
+        # Будущая заглушка — не тот товар, который продали. Если рядом есть
+        # действующая позиция, продажа идёт ей, а не уходит в ручную очередь.
+        real = [row for row in candidates if not row.is_future]
+        if len(real) == 1:
+            return ProductMatch(product=real[0])
         finished = [row for row in candidates if row.kind == "finished"]
         if len(finished) == 1:
             return ProductMatch(product=finished[0])
@@ -342,6 +350,7 @@ def import_sales(
 
     from app.services.month_close_service import is_closed
 
+    lock_month(db, period_year, period_month)
     if is_closed(db, period_year, period_month):
         raise ImportDataError(
             "Месяц закрыт — откройте его заново, чтобы загрузить другие продажи",
@@ -483,9 +492,35 @@ class MatchResult:
     remaining: int
 
 
-def match_unmatched(db: Session, unmatched_id: uuid.UUID, product_id: uuid.UUID) -> MatchResult:
+def match_unmatched(
+    db: Session,
+    user: User,
+    unmatched_id: uuid.UUID,
+    product_id: uuid.UUID,
+) -> MatchResult:
     """Сопоставить название из файла карточке номенклатуры и запомнить алиас."""
-    row = db.get(SalesFactUnmatched, unmatched_id)
+    if not can_access(user, "month_results", "match", None):
+        raise ImportDataError(
+            "Сопоставлять продажи можно только в общем доступе к итогам месяца",
+            status_code=403,
+        )
+    period = db.execute(
+        select(SalesFactUnmatched.year, SalesFactUnmatched.month).where(
+            SalesFactUnmatched.id == unmatched_id
+        )
+    ).one_or_none()
+    if period is None:
+        raise ImportDataError("Строка сопоставления не найдена — обновите экран", status_code=404)
+    lock_month(db, int(period.year), int(period.month))
+    from app.services.month_close_service import is_closed
+
+    if is_closed(db, int(period.year), int(period.month)):
+        raise ImportDataError("Месяц закрыт — сопоставлять строки уже нельзя", status_code=409)
+    row = db.execute(
+        select(SalesFactUnmatched)
+        .where(SalesFactUnmatched.id == unmatched_id)
+        .execution_options(populate_existing=True)
+    ).scalar_one_or_none()
     if row is None:
         raise ImportDataError("Строка сопоставления не найдена — обновите экран", status_code=404)
     product = db.get(Product, product_id)

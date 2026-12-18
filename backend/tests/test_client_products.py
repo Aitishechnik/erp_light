@@ -12,8 +12,17 @@ def _url(client_id: object) -> str:
     return f"/api/v1/counterparties/{client_id}/products"
 
 
-def _assign(client: TestClient, client_id: object, product_ids: list[str]):
-    return client.put(_url(client_id), json={"product_ids": product_ids})
+def _assign(
+    client: TestClient,
+    client_id: object,
+    product_ids: list[str],
+    *,
+    expected: list[str] | None = None,
+):
+    payload: dict[str, object] = {"product_ids": product_ids}
+    if expected is not None:
+        payload["expected_product_ids"] = expected
+    return client.put(_url(client_id), json=payload)
 
 
 def test_client_products_are_replaced_and_sorted(
@@ -40,6 +49,24 @@ def test_client_products_are_replaced_and_sorted(
     cleared = _assign(client, customer.id, [])
     assert cleared.status_code == 200
     assert cleared.json() == []
+
+
+def test_client_products_reject_stale_list(
+    client: TestClient, login, catalog: dict[str, Any]
+) -> None:
+    """Второе окно не должно затереть список, который уже изменили."""
+    login("sales")
+    customer = catalog["customer"]
+    fin = str(catalog["fin"].id)
+    raw = str(catalog["raw"].id)
+    assert _assign(client, customer.id, [fin]).status_code == 200
+    # Другое окно уже заменило список.
+    assert _assign(client, customer.id, [raw]).status_code == 200
+
+    stale = _assign(client, customer.id, [str(catalog["fin2"].id)], expected=[fin])
+    assert stale.status_code == 409
+    assert "уже изменили" in stale.json()["detail"]
+    assert [row["id"] for row in client.get(_url(customer.id)).json()] == [raw]
 
 
 def test_client_products_permissions(client: TestClient, login, catalog: dict[str, Any]) -> None:

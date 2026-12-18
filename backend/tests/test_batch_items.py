@@ -209,8 +209,12 @@ def test_draft_gets_items_from_file(client: TestClient, db_session: Session) -> 
     assert batch["finance"]["invoice_total_currency"] == "0.00"
     assert batch["finance"]["final_cost_rub"] == "0.00"
 
-    # В остатки партия без сумм не попадает.
-    assert client.get("/api/v1/stock").json() == []
+    # Остаток без цены не прячется: он виден, но помечен предупреждением.
+    stock = client.get("/api/v1/stock").json()
+    assert len(stock) == 1
+    assert stock[0]["quantity_on_hand"] == "20000.000"
+    assert stock[0]["value_rub"] == "0.00"
+    assert stock[0]["price_missing"] is True
 
     # Загрузка попала в журнал с названием типа.
     journal = client.get("/api/v1/imports").json()
@@ -325,7 +329,8 @@ def test_unknown_nomenclature_blocks_whole_file(client: TestClient, db_session: 
     journal = client.get("/api/v1/imports").json()
     assert journal[0]["kind"] == "batch_items"
     assert journal[0]["status"] == "failed"
-    assert journal[0]["rows_failed"] == 1
+    # Файл не загружен целиком, поэтому отклонены обе строки, а не только плохая.
+    assert journal[0]["rows_failed"] == 2
 
 
 def test_same_name_with_different_codes_is_not_ambiguous(

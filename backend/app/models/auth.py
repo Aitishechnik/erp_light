@@ -9,7 +9,17 @@ from __future__ import annotations
 import uuid
 from datetime import datetime
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, String, Uuid, false, func
+from sqlalchemy import (
+    Boolean,
+    CheckConstraint,
+    DateTime,
+    ForeignKey,
+    Integer,
+    String,
+    Uuid,
+    false,
+    func,
+)
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db import Base
@@ -54,6 +64,13 @@ class User(Base):
     """Сотрудник с одной ролью."""
 
     __tablename__ = "users"
+    __table_args__ = (
+        CheckConstraint(
+            "role IN ('sales_manager', 'sales_assistant', 'commercial_director', "
+            "'purchase_director', 'import_manager', 'executive_director', 'admin')",
+            name="user_role",
+        ),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
     login: Mapped[str] = mapped_column(String(64), unique=True, nullable=False, index=True)
@@ -98,3 +115,23 @@ class AuthSession(Base):
     )
 
     user: Mapped[User] = relationship(back_populates="sessions", lazy="joined")
+
+
+class LoginThrottle(Base):
+    """Счётчик неудачных входов по паре «адрес + логин».
+
+    Без таблицы ограничение жило бы только в памяти процесса и обходилось
+    перезапуском/вторым worker'ом. Ключ — sha256 от IP и логина, сам IP не
+    храним: для блокировки достаточно хеша.
+    """
+
+    __tablename__ = "auth_login_limits"
+    __table_args__ = (
+        CheckConstraint("failures >= 0", name="auth_login_limit_failures_nonnegative"),
+    )
+
+    key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    failures: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    first_failed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    last_failed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    locked_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

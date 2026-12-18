@@ -86,7 +86,11 @@ def upload(
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"Неизвестный тип загрузки: {kind}")
     if not can(user, "imports", kind):
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Недостаточно прав для этого действия")
-    content = file.file.read()
+    content = file.file.read(service.MAX_FILE_SIZE + 1)
+    if len(content) > service.MAX_FILE_SIZE:
+        raise HTTPException(
+            status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "Файл больше 10 МБ — выгрузку нужно разделить"
+        )
     try:
         result = service.import_file(
             db, kind, file.filename or "без имени.xlsx", content, year=year, month=month

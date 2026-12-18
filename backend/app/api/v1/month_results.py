@@ -187,7 +187,7 @@ def month_history(
     year: int, month: int, user: HistoryViewer, db: DbSession
 ) -> list[MonthHistoryItemOut]:
     """История закрытий месяца: версии снимков, от старой к новой."""
-    return [_history_out(row) for row in month_close_service.history(db, year, month)]
+    return [_history_out(row) for row in month_close_service.history(db, user, year, month)]
 
 
 @router.post("/month-results/{year}/{month}/match", response_model=MatchOut)
@@ -200,7 +200,7 @@ def match_row(
 ) -> MatchOut:
     """Сопоставить неопознанную строку файла позиции справочника и запомнить алиас."""
     try:
-        result = match_unmatched(db, payload.unmatched_id, payload.product_id)
+        result = match_unmatched(db, user, payload.unmatched_id, payload.product_id)
     except ImportDataError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
     return MatchOut(matched=result.matched, remaining=result.remaining)

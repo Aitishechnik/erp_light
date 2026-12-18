@@ -149,6 +149,7 @@ export function CountriesPage({ user, focusId }: { user: SessionUser; focusId?: 
             aria-label="Название страны"
             placeholder="Название"
             value={form.name}
+            maxLength={120}
             onChange={(event) => setForm({ ...form, name: event.target.value })}
             required
           />
@@ -238,6 +239,7 @@ export function CountriesPage({ user, focusId }: { user: SessionUser; focusId?: 
                       <input
                         aria-label={`Название страны ${row.name}`}
                         value={editName}
+                        maxLength={120}
                         onChange={(event) => setEditName(event.target.value)}
                       />
                     ) : (

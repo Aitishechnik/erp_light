@@ -29,9 +29,11 @@ from app.models.sales import (
     MonthResult,
     MonthResultSnapshot,
     SalesFact,
+    SalesFactUnmatched,
 )
-from app.permissions import can
+from app.permissions import can_access
 from app.services import audit_service, month_result_service, purchase_signal_service
+from app.services.month_lock import lock_month
 
 
 class MonthCloseError(Exception):
@@ -74,12 +76,14 @@ def is_closed(db: Session, year: int, month: int) -> bool:
     return result is not None and result.status == "closed"
 
 
-def history(db: Session, year: int, month: int) -> list[MonthResultSnapshot]:
+def history(db: Session, user: User, year: int, month: int) -> list[MonthResultSnapshot]:
     """Версии снимков месяца: каждая фиксация закрытия, от старой к новой.
 
     Снимок не пересчитывается: история показывает, что именно было зафиксировано
     при каждом закрытии, даже если потом месяц открывали и загружали заново.
     """
+    if not can_access(user, "month_results", "history", None):
+        raise MonthCloseError("История месяца вам недоступна", status_code=403)
     result = get_result(db, year, month)
     if result is None:
         return []
@@ -96,7 +100,7 @@ def history(db: Session, year: int, month: int) -> list[MonthResultSnapshot]:
 
 
 def _require_role(user: User) -> None:
-    if not can(user, "month_results", "close"):
+    if not can_access(user, "month_results", "close", None):
         raise MonthCloseError("Закрывать месяц вам недоступно", status_code=403)
 
 
@@ -108,6 +112,7 @@ def _snapshot(summary: month_result_service.MonthSummary, result: MonthResult) -
             {
                 "client_id": str(row.client_id),
                 "client": row.client_name,
+                "manager_id": str(row.manager_id) if row.manager_id is not None else None,
                 "manager": row.manager_name,
                 "product_id": str(row.product_id),
                 "product": row.product_name,
@@ -165,6 +170,7 @@ def _decision_snapshot(result: MonthResult) -> dict[str, Any] | None:
 def close_month(db: Session, user: User, year: int, month: int) -> MonthResult:
     """Закрыть месяц: зафиксировать снимок и запретить правки."""
     _require_role(user)
+    lock_month(db, year, month)
     result = get_result(db, year, month)
     if result is None:
         result = MonthResult(year=year, month=month, version=0)
@@ -184,9 +190,19 @@ def close_month(db: Session, user: User, year: int, month: int) -> MonthResult:
             status_code=409,
         )
     summary = month_result_service.month_summary(db, user, year, month)
-    if summary.unmatched:
+    unmatched_count = int(
+        db.execute(
+            select(func.count())
+            .select_from(SalesFactUnmatched)
+            .where(
+                SalesFactUnmatched.year == year,
+                SalesFactUnmatched.month == month,
+            )
+        ).scalar_one()
+    )
+    if unmatched_count:
         raise MonthCloseError(
-            f"В очереди сопоставления осталось строк: {len(summary.unmatched)} — "
+            f"В очереди сопоставления осталось строк: {unmatched_count} — "
             "сопоставьте их и закройте месяц",
             status_code=409,
         )
@@ -235,6 +251,7 @@ def close_month(db: Session, user: User, year: int, month: int) -> MonthResult:
 def reopen_month(db: Session, user: User, year: int, month: int, reason: str) -> MonthResult:
     """Открыть закрытый месяц заново: причина обязательна, снимок остаётся в истории."""
     _require_role(user)
+    lock_month(db, year, month)
     text = " ".join((reason or "").split()).strip()
     if not text:
         raise MonthCloseError("Чтобы открыть месяц заново, укажите причину")
@@ -273,6 +290,7 @@ def set_decision(
 ) -> MonthResult:
     """Решение месяца: перенос в план продаж, перенос в план закупок или «принять»."""
     _require_role(user)
+    lock_month(db, year, month)
     if decision not in DECISION_CODES:
         raise MonthCloseError("Неизвестное решение месяца")
     if decision != "accept" and (target_year is None or target_month is None):

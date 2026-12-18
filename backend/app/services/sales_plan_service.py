@@ -21,7 +21,7 @@ from app.models.planning import (
     SalesPlan,
     SalesPlanItem,
 )
-from app.permissions import can, manages_all, scope_for
+from app.permissions import can, can_access, manages_all, scope_for
 from app.schemas.planning import (
     SalesPlanCreate,
     SalesPlanDraftClientOut,
@@ -68,15 +68,27 @@ def _require(db: Session, plan_id: uuid.UUID) -> SalesPlan:
     return plan
 
 
+def _lock_plan(db: Session, plan_id: uuid.UUID) -> None:
+    """Занять строку плана до проверки статуса и замены строк.
+
+    Без блокировки два окна могут одновременно пройти проверку «черновик» и
+    перезаписать друг друга, а сохранение может закоммититься уже после
+    утверждения плана.
+    """
+    locked = db.execute(
+        select(SalesPlan.id).where(SalesPlan.id == plan_id).with_for_update()
+    ).first()
+    if locked is None:
+        raise PlanError("План не найден", status_code=404)
+
+
 def _check_view(user: User, plan: SalesPlan) -> None:
-    if not can(user, "sales_plans", "view"):
+    if not can_access(user, "sales_plans", "view", plan.manager_id):
         raise PlanError("Планы продаж вам не видны", status_code=403)
-    if scope_for(user, "sales_plans", "view") == "own" and plan.manager_id != user.id:
-        raise PlanError("Этот план вам не виден", status_code=403)
 
 
-def _check_approve(user: User) -> None:
-    if not can(user, "sales_plans", "approve"):
+def _check_approve(user: User, plan: SalesPlan) -> None:
+    if not can_access(user, "sales_plans", "approve", plan.manager_id):
         raise PlanError("Утверждать план продаж вам недоступно", status_code=403)
 
 
@@ -291,16 +303,16 @@ def update_items(
     даже без количеств. Если их нет (старый клиент), состав не перезаписываем,
     а пустой запрос не может стереть уже заполненный черновик.
     """
+    _lock_plan(db, plan_id)
     plan = _require(db, plan_id)
     _check_view(user, plan)
 
     if not can(user, "sales_plans", "edit"):
         raise PlanError("Правка плана вам недоступна", status_code=403)
-    if scope_for(user, "sales_plans", "edit") == "own":
-        if plan.manager_id != user.id:
-            raise PlanError("Правка плана вам недоступна", status_code=403)
-        if plan.status not in EDITABLE_BY_OWNER:
-            raise PlanError("План на проверке или утверждён — правки недоступны", status_code=409)
+    if scope_for(user, "sales_plans", "edit") == "own" and plan.manager_id != user.id:
+        raise PlanError("Правка плана вам недоступна", status_code=403)
+    if scope_for(user, "sales_plans", "edit") == "own" and plan.status not in EDITABLE_BY_OWNER:
+        raise PlanError("План на проверке или утверждён — правки недоступны", status_code=409)
 
     check_months_editable(plan.year, {item.month for item in items})
 
@@ -429,9 +441,10 @@ def update_items(
 
 def send_to_fill(db: Session, user: User, plan_id: uuid.UUID) -> SalesPlanOut:
     """Отдать черновик менеджеру на заполнение."""
-    if not can(user, "sales_plans", "dispatch"):
-        raise PlanError("Отдавать план на заполнение вам недоступно", status_code=403)
+    _lock_plan(db, plan_id)
     plan = _require(db, plan_id)
+    if not can_access(user, "sales_plans", "dispatch", plan.manager_id):
+        raise PlanError("Отдавать план на заполнение вам недоступно", status_code=403)
     if plan.status != "draft":
         raise PlanError("На заполнение отправляется только черновик", status_code=409)
     plan.status = "filling"
@@ -441,6 +454,7 @@ def send_to_fill(db: Session, user: User, plan_id: uuid.UUID) -> SalesPlanOut:
 
 def submit(db: Session, user: User, plan_id: uuid.UUID) -> SalesPlanOut:
     """Менеджер отправляет свой план на проверку; администратор — любой."""
+    _lock_plan(db, plan_id)
     plan = _require(db, plan_id)
     if not can(user, "sales_plans", "submit"):
         raise PlanError("Отправлять план на проверку вам недоступно", status_code=403)
@@ -457,8 +471,9 @@ def submit(db: Session, user: User, plan_id: uuid.UUID) -> SalesPlanOut:
 
 def approve(db: Session, user: User, plan_id: uuid.UUID) -> SalesPlanOut:
     """Утвердить план на проверке."""
-    _check_approve(user)
+    _lock_plan(db, plan_id)
     plan = _require(db, plan_id)
+    _check_approve(user, plan)
     if plan.status != "on_review":
         raise PlanError("Утвердить можно только план на проверке", status_code=409)
     plan.status = "approved"
@@ -478,8 +493,9 @@ def approve(db: Session, user: User, plan_id: uuid.UUID) -> SalesPlanOut:
 
 def reject(db: Session, user: User, plan_id: uuid.UUID, reason: str) -> SalesPlanOut:
     """Вернуть план на доработку."""
-    _check_approve(user)
+    _lock_plan(db, plan_id)
     plan = _require(db, plan_id)
+    _check_approve(user, plan)
     if plan.status != "on_review":
         raise PlanError("Отклонить можно только план на проверке", status_code=409)
     plan.status = "filling"
@@ -492,6 +508,7 @@ def reject(db: Session, user: User, plan_id: uuid.UUID, reason: str) -> SalesPla
 
 def delete_plan(db: Session, user: User, plan_id: uuid.UUID) -> None:
     """Удаление черновика: коммерческий директор, администратор или владелец."""
+    _lock_plan(db, plan_id)
     plan = _require(db, plan_id)
     if not can(user, "sales_plans", "delete"):
         raise PlanError("Удалить план вам недоступно", status_code=403)

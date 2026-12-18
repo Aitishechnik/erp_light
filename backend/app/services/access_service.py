@@ -20,6 +20,7 @@ from app.permissions import (
     BLOCKS,
     DEFAULTS,
     LEVEL_DESCRIPTIONS,
+    OWN_ACTIONS,
     Rights,
     defaults_for,
 )
@@ -116,6 +117,17 @@ def save_level(
             raise AccessError("Охват: «свои» или «все»")
         if not block.scoped and scope != "all":
             raise AccessError(f"Блок «{block.title}» не бывает «только свои»")
+        if scope == "own":
+            shared = sorted(
+                action
+                for action in actions
+                if action not in OWN_ACTIONS.get(block.key, frozenset())
+            )
+            if shared:
+                raise AccessError(
+                    f"«{block.title}»: действия «{', '.join(shared)}» нельзя ограничить "
+                    "только своими объектами — это общая работа отдела"
+                )
         if "view" in known and "view" not in actions and actions:
             raise AccessError(
                 f"«{block.title}»: без права смотреть остальные действия бессмысленны"

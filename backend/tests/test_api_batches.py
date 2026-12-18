@@ -65,6 +65,58 @@ def test_batch_computes_cost_and_stock(client: TestClient, make_batch) -> None:
     assert [batch["batch_number"] for batch in listed.json()] == ["P-001"]
 
 
+def test_stock_value_keeps_the_exact_cent_of_expenses(client: TestClient, make_batch) -> None:
+    payload = dict(BATCH_PAYLOAD)
+    payload["batch_number"] = "P-CENTS"
+    payload["items"] = [
+        {
+            "product_code": f"SKU-{index}",
+            "product_name": f"Товар {index}",
+            "product_kind": "finished",
+            "quantity": "1",
+            "unit_price_currency": "1.00",
+            "duty_percent": "0",
+            "vat_percent": "0",
+        }
+        for index in range(1, 4)
+    ]
+    payload["expenses"] = [
+        {"amount_currency": "100.00", "currency": "RUB", "description": "Сервис"}
+    ]
+    body = make_batch(payload)
+    assert Decimal(body["finance"]["final_cost_rub"]) == Decimal("103.00")
+
+    rows = client.get("/api/v1/stock").json()
+    values = sorted(Decimal(row["value_rub"]) for row in rows)
+    assert values == [Decimal("34.33"), Decimal("34.33"), Decimal("34.34")]
+    assert sum(values, Decimal("0")) == Decimal("103.00")
+
+
+def test_zero_priced_stock_is_visible_with_a_warning(client: TestClient, make_batch) -> None:
+    payload = dict(BATCH_PAYLOAD)
+    payload["batch_number"] = "P-NO-PRICE"
+    payload["items"] = [
+        {
+            "product_code": "SKU-ZERO",
+            "product_name": "Товар без цены",
+            "product_kind": "raw",
+            "quantity": "10",
+            "unit_price_currency": "0",
+            "duty_percent": "0",
+            "vat_percent": "0",
+        }
+    ]
+    payload["expenses"] = []
+    body = make_batch(payload)
+    assert Decimal(body["finance"]["final_cost_rub"]) == Decimal("0.00")
+
+    rows = client.get("/api/v1/stock").json()
+    row = next(row for row in rows if row["product_code"] == "SKU-ZERO")
+    assert Decimal(row["quantity_on_hand"]) == Decimal("10.000")
+    assert Decimal(row["value_rub"]) == Decimal("0.00")
+    assert row["price_missing"] is True
+
+
 def test_manual_creation_endpoint_is_gone(client: TestClient) -> None:
     """Ручного создания поступлений больше нет: только выгрузка 1С."""
     response = client.post("/api/v1/batches", json=BATCH_PAYLOAD)

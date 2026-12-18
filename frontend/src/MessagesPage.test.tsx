@@ -141,4 +141,35 @@ describe('Журнал: ссылки и очистка', () => {
       expect(screen.queryByTestId('cleanup-box')).toBeNull()
     })
   })
+
+  it('без права на журнал грузит только личные сообщения и не запрашивает журнал', async () => {
+    const permissions = { ...PERMISSIONS.purchase_director }
+    delete permissions.journal
+    const noJournal: SessionUser = { ...PURCHASE, permissions }
+    mockApi({
+      '/api/v1/messages': {
+        body: {
+          rows: [
+            event({
+              id: 'ev-10',
+              action: 'purchase_plan.revision_needed',
+              action_title: 'Нужен пересмотр плана закупок',
+              summary: 'План продаж на 2027 год изменён: нужен пересмотр плана закупок',
+              link: '#/purchase-plan/2027',
+              read: false,
+            }),
+          ],
+          unread: 1,
+          total: 1,
+        },
+      },
+    })
+    render(<MessagesPage user={noJournal} />)
+
+    expect(await screen.findByText(/План продаж на 2027 год изменён/)).toBeInTheDocument()
+    expect(screen.queryByRole('alert')).toBeNull()
+    const urls = vi.mocked(fetch).mock.calls.map(([url]) => String(url))
+    expect(urls.some((url) => url.includes('/api/v1/audit'))).toBe(false)
+    expect(urls.some((url) => url.includes('cleanup'))).toBe(false)
+  })
 })

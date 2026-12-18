@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Counterparty, SalesPlan, SalesPlanCorrection, SessionUser } from './api'
@@ -189,6 +189,23 @@ function sentPayloads(): Record<string, unknown>[] {
     } catch {
       return []
     }
+  })
+}
+
+type Deferred<T> = { promise: Promise<T>; resolve: (value: T) => void }
+
+function deferred<T>(): Deferred<T> {
+  let resolve!: (value: T) => void
+  const promise = new Promise<T>((done) => {
+    resolve = done
+  })
+  return { promise, resolve }
+}
+
+function jsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'Content-Type': 'application/json' },
   })
 }
 
@@ -399,6 +416,215 @@ describe('SalesPlansPage', () => {
       },
       { timeout: 2500 },
     )
+  })
+
+  it('при быстром переключении плана сначала сохраняет ввод и не смешивает планы', async () => {
+    const user = userEvent.setup()
+    const put = deferred<Response>()
+    const base = plan({ status: 'filling', status_title: 'Заполняется' })
+    const firstItem = base.items[0]
+    if (!firstItem) throw new Error('в тестовом плане нет строки')
+    const planA = { ...base, id: 'plan-a', manager_name: 'Первый менеджер' }
+    const planB = {
+      ...base,
+      id: 'plan-b',
+      manager_name: 'Второй менеджер',
+      items: [
+        {
+          ...firstItem,
+          id: 'item-b',
+          client_id: 'client-2',
+          client_name: 'ООО Вектор',
+          quantity: '5.000',
+        },
+      ],
+    }
+    const calls: string[] = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input)
+        const method = (init?.method ?? 'GET').toUpperCase()
+        calls.push(`${method} ${url}`)
+        if (method === 'PUT' && url.includes('/api/v1/sales-plans/plan-a/items')) {
+          return put.promise
+        }
+        if (method === 'GET' && url.includes('/api/v1/sales-plans')) {
+          return jsonResponse([planA, planB])
+        }
+        if (url.includes('/api/v1/sales-plan-corrections')) return jsonResponse([])
+        if (url.includes('/api/v1/counterparties')) {
+          return jsonResponse(url.includes('/products') ? PRODUCTS : CLIENTS)
+        }
+        if (url.includes('/api/v1/products')) return jsonResponse(PRODUCTS)
+        if (url.includes('/api/v1/users')) return jsonResponse([MANAGER])
+        return jsonResponse({ detail: `нет мока для ${url}` }, 404)
+      }),
+    )
+    render(<SalesPlansPage user={COMMERCIAL} />)
+
+    await screen.findByText('Первый менеджер')
+    const december = await screen.findByLabelText('SKU-1 Декабрь')
+    await user.clear(december)
+    await user.type(december, '7')
+    await user.click(screen.getByRole('button', { name: 'Сохранить' }))
+    await waitFor(() => {
+      expect(calls.some((call) => call.startsWith('PUT ') && call.includes('/plan-a/items'))).toBe(
+        true,
+      )
+    })
+
+    // Пока PUT ещё летит, переключаемся на второй план — он ждёт сохранения.
+    await user.click(screen.getByRole('button', { name: /Второй менеджер/ }))
+    expect(screen.getByTestId('current-client')).toHaveTextContent('ООО Ромашка')
+
+    await act(async () => {
+      put.resolve(
+        jsonResponse({
+          ...planA,
+          items: [{ ...firstItem, quantity: '7.000' }],
+        }),
+      )
+    })
+
+    await waitFor(() => {
+      expect(screen.getByTestId('current-client')).toHaveTextContent('ООО Вектор')
+    })
+    // Ввод ушёл на сервер, а новый план показывает свои данные, а не чужие.
+    const saved = sentPayloads().find((payload) =>
+      JSON.stringify(payload).includes('"quantity":"7"'),
+    )
+    expect(saved).toBeDefined()
+    expect(screen.getByLabelText('SKU-1 Декабрь')).toHaveValue('5')
+  })
+
+  it('при быстрой смене года сначала сохраняет ввод', async () => {
+    const user = userEvent.setup()
+    const base = plan({ status: 'filling', status_title: 'Заполняется' })
+    const firstItem = base.items[0]
+    if (!firstItem) throw new Error('в тестовом плане нет строки')
+    mockApi(
+      routes({
+        'PUT /api/v1/sales-plans/plan-1/items': {
+          body: { ...base, items: [{ ...firstItem, quantity: '7.000' }] },
+        },
+        '/api/v1/sales-plans': { body: [base] },
+        '/api/v1/sales-plan-corrections': { body: [] },
+      }),
+    )
+    render(<SalesPlansPage user={COMMERCIAL} />)
+
+    await screen.findByText('Заполняется')
+    await screen.findByTestId('plan-table')
+    const december = screen.getByLabelText('SKU-1 Декабрь')
+    await user.clear(december)
+    await user.type(december, '7')
+    await user.click(screen.getByRole('button', { name: 'Следующий год' }))
+
+    await waitFor(() => {
+      expect(screen.getByTestId('plan-year')).toHaveTextContent(String(YEAR + 1))
+    })
+    const saved = sentPayloads().find((payload) =>
+      JSON.stringify(payload).includes('"quantity":"7"'),
+    )
+    expect(saved).toBeDefined()
+  })
+
+  it('переключает план при изменении focus, не перезагружая страницу', async () => {
+    const base = plan()
+    const firstItem = base.items[0]
+    if (!firstItem) throw new Error('в тестовом плане нет строки')
+    const planA = { ...base, id: 'plan-a', manager_name: 'Первый менеджер' }
+    const planB = {
+      ...base,
+      id: 'plan-b',
+      manager_name: 'Второй менеджер',
+      items: [
+        {
+          ...firstItem,
+          id: 'item-b',
+          client_id: 'client-2',
+          client_name: 'ООО Вектор',
+          quantity: '5.000',
+        },
+      ],
+    }
+    mockApi(
+      routes({
+        '/api/v1/sales-plans': { body: [planA, planB] },
+        '/api/v1/sales-plan-corrections': { body: [] },
+      }),
+    )
+    const { rerender } = render(
+      <SalesPlansPage user={COMMERCIAL} focus={[String(YEAR), 'plan-a']} />,
+    )
+
+    await screen.findByText('Первый менеджер')
+    expect(await screen.findByTestId('current-client')).toHaveTextContent('ООО Ромашка')
+
+    rerender(<SalesPlansPage user={COMMERCIAL} focus={[String(YEAR), 'plan-b']} />)
+    await waitFor(() => {
+      expect(screen.getByTestId('current-client')).toHaveTextContent('ООО Вектор')
+    })
+  })
+
+  it('не меняет год в помесячном плане, пока есть несохранённые правки', async () => {
+    const user = userEvent.setup()
+    const monthly = {
+      year: YEAR,
+      month: 1,
+      manager_id: 'sm-1',
+      manager_name: 'Менеджер по продажам',
+      status: 'draft',
+      status_title: 'Черновик',
+      window_start: `${YEAR}-01-23`,
+      window_end: `${YEAR}-01-31`,
+      window_state: 'open',
+      can_edit: true,
+      can_approve: false,
+      approved_at: null,
+      approved_by_name: null,
+      changed_lines: 0,
+      items: [
+        {
+          client_id: 'client-1',
+          client_name: 'ООО Ромашка',
+          product_id: 'product-1',
+          product_code: 'SKU-1',
+          product_name: 'Товар 1',
+          unit: 'шт',
+          annual_quantity: '100.000',
+          quantity: '100.000',
+          reason: null,
+          is_new: false,
+          is_removed: false,
+          updated_at: `${YEAR}-01-23T10:00:00Z`,
+          updated_by_name: null,
+        },
+      ],
+    }
+    mockApi(
+      routes({
+        '/history': { body: [] },
+        '/api/v1/monthly-sales-plans': { body: monthly },
+        '/api/v1/sales-plans': { body: [plan()] },
+        '/api/v1/sales-plan-corrections': { body: [] },
+      }),
+    )
+    render(<SalesPlansPage user={COMMERCIAL} />)
+
+    await screen.findByText('На проверке')
+    await user.click(screen.getByRole('tab', { name: 'Месяц' }))
+    const input = await screen.findByLabelText('Количество Товар 1')
+    await user.clear(input)
+    await user.type(input, '200')
+    await user.click(screen.getByRole('button', { name: 'Следующий год' }))
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Есть несохранённые изменения помесячного плана',
+    )
+    expect(screen.getByText(String(YEAR), { selector: 'strong' })).toBeInTheDocument()
+    expect(screen.getByLabelText('Количество Товар 1')).toHaveValue('200')
   })
 
   it('менеджер отправляет свой план на проверку', async () => {

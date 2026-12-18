@@ -136,6 +136,7 @@ function routes(extra: Record<string, { status?: number; body?: unknown }> = {})
 
 afterEach(() => {
   vi.unstubAllGlobals()
+  window.location.hash = ''
 })
 
 /** Адреса всех запросов, которые сделала страница. */
@@ -175,6 +176,16 @@ describe('ReceiptsPage', () => {
     expect(list).toHaveTextContent('P-100')
     expect(list).toHaveTextContent('Импорт Трейд')
     expect(list).toHaveTextContent('84 000,00 ₽')
+  })
+
+  it('выбор партии обновляет адрес страницы', async () => {
+    const user = userEvent.setup()
+    mockApi(routes())
+    render(<ReceiptsPage />)
+
+    await screen.findByTestId('receipts-calendar')
+    await openBatch(user)
+    expect(window.location.hash).toBe('#/receipt/b1')
   })
 
   it('под календарём — только поступления выбранного дня', async () => {
@@ -664,6 +675,48 @@ describe('ReceiptsPage — план и лимит', () => {
     expect(screen.getByTestId('receipt-limit-error')).toHaveTextContent('больше')
     expect(screen.getByTestId('receipt-limit')).toHaveTextContent('0,00')
     expect(screen.getByRole('button', { name: 'Сохранить' })).toBeDisabled()
+  })
+
+  it('валютный платёж с суммой и пустым курсом не сохраняется', async () => {
+    const user = userEvent.setup()
+    mockApi(routes())
+    render(<ReceiptsPage />)
+
+    await screen.findByTestId('receipts-calendar')
+    await openBatch(user)
+    await user.click(screen.getByRole('button', { name: 'Платежи' }))
+    await user.click(screen.getByRole('button', { name: 'Добавить валютный платёж' }))
+    await user.type(screen.getByLabelText('Сумма платежа pnew1'), '100')
+    await user.clear(screen.getByLabelText('Курс платежа pnew1'))
+    await user.click(screen.getByRole('button', { name: 'Сохранить' }))
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(/Платёж 2.*укажите курс больше 0/)
+    expect(bodies().some((body) => body.includes('"payments"'))).toBe(false)
+  })
+
+  it('строка товара без кода или количества не сохраняется', async () => {
+    const user = userEvent.setup()
+    mockApi(routes())
+    render(<ReceiptsPage />)
+
+    await screen.findByTestId('receipts-calendar')
+    await openBatch(user)
+    await user.click(screen.getByRole('button', { name: 'Добавить строку' }))
+    await user.type(screen.getByLabelText('Количество inew1'), '5')
+    await user.click(screen.getByRole('button', { name: 'Сохранить' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      /Строка 2.*выберите товар из справочника.*код/,
+    )
+    expect(bodies().some((body) => body.includes('"items"'))).toBe(false)
+
+    await user.type(screen.getByLabelText('Товар inew1'), 'Арахис в глазури')
+    expect(await screen.findByTestId('product-code-inew1')).toHaveTextContent('ТОВ1')
+    await user.clear(screen.getByLabelText('Количество inew1'))
+    await user.click(screen.getByRole('button', { name: 'Сохранить' }))
+    await waitFor(() => {
+      expect(screen.getByRole('alert')).toHaveTextContent(/Строка 2.*укажите количество больше 0/)
+    })
+    expect(bodies().some((body) => body.includes('"items"'))).toBe(false)
   })
 
   it('черновик из 1С помечен в календаре и сохраняется без позиций', async () => {

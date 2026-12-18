@@ -354,6 +354,31 @@ function number(value: string): number {
   return Number.isFinite(parsed) ? parsed : 0
 }
 
+/** Совсем пустая новая строка: её по-прежнему молча пропускаем при сохранении. */
+function emptyItem(row: ItemDraft): boolean {
+  return (
+    row.id === null &&
+    row.title.trim() === '' &&
+    row.code.trim() === '' &&
+    row.quantity.trim() === '' &&
+    row.price.trim() === '' &&
+    row.planItemId === ''
+  )
+}
+
+function emptyPayment(row: PaymentDraft, defaultRate: string): boolean {
+  return (
+    row.key.startsWith('pnew') &&
+    row.amount.trim() === '' &&
+    row.rate.trim() === defaultRate &&
+    row.comment.trim() === ''
+  )
+}
+
+function emptyExpense(row: ExpenseDraft): boolean {
+  return row.key.startsWith('enew') && row.description.trim() === '' && row.amount.trim() === ''
+}
+
 /** Итог по одной категории валютного долга: инвойс или Risk. */
 type CategoryTotals = {
   total: number
@@ -667,6 +692,8 @@ export function ReceiptsPage({ user, focus }: { user?: SessionUser; focus?: stri
   /** Курс ЦБ на сегодня для расходов в usd: без даты — последний доступный. */
   const [usdRate, setUsdRate] = useState<string | null>(null)
   const itemsInput = useRef<HTMLInputElement>(null)
+  const draftRef = useRef<Draft | null>(null)
+  const dirtyRef = useRef(false)
   // Ключи новых строк: у загруженных строк ключи вида i0/p0/e0, поэтому у новых
   // префикс другой — иначе React получает два элемента с одинаковым ключом.
   const keyCounter = useRef(1)
@@ -756,6 +783,8 @@ export function ReceiptsPage({ user, focus }: { user?: SessionUser; focus?: stri
   const cleared = (draft?.customsDate ?? '') !== ''
   /** В карточке есть правки, которых нет на сервере: таможню считать ещё не по чему. */
   const dirty = draft !== null && savedSnapshot !== null && snapshot(draft) !== savedSnapshot
+  draftRef.current = draft
+  dirtyRef.current = dirty
   /**
    * Открыто окно растаможки: строки карточки за ним не правятся. Иначе количество, цену
    * или процент можно поменять уже после того, как суммы в окне посчитаны: в окне останутся
@@ -1055,13 +1084,44 @@ export function ReceiptsPage({ user, focus }: { user?: SessionUser; focus?: stri
     }
     // Для рублёвой партии автокурса нет: галочка могла остаться от прежней валюты.
     const batchCurrency = draft.currency.trim().toUpperCase() || 'RUB'
+    const defaultPaymentRate = batchCurrency === 'RUB' ? '1' : draft.rate
     const current = liveCost(draft, usdRate === null ? null : number(usdRate))
     if (current.limitInvoiceExceeded || current.limitRiskExceeded) {
       setError('Сумма валютных платежей больше суммы партии по этой категории')
       return
     }
+    // Заполненные, но неполные строки раньше молча выбрасывались. Теперь
+    // говорим, что именно и в какой строке поправить, и не отправляем карточку.
+    for (const [index, item] of draft.items.entries()) {
+      if (emptyItem(item)) continue
+      const problems: string[] = []
+      if (!item.code.trim()) problems.push('выберите товар из справочника (нужен код)')
+      if (!(number(item.quantity) > 0)) problems.push('укажите количество больше 0')
+      if (problems.length > 0) {
+        setError(`Строка ${index + 1}: ${problems.join(' и ')}`)
+        return
+      }
+    }
+    for (const [index, row] of draft.payments.entries()) {
+      if (emptyPayment(row, defaultPaymentRate)) continue
+      if (!(number(row.amount) > 0)) {
+        setError(`Платёж ${index + 1}: укажите сумму больше 0`)
+        return
+      }
+      if (!(number(row.rate) > 0)) {
+        setError(`Платёж ${index + 1}: укажите курс больше 0`)
+        return
+      }
+    }
+    for (const [index, row] of draft.expenses.entries()) {
+      if (emptyExpense(row)) continue
+      if (!(number(row.amount) > 0)) {
+        setError(`Расход ${index + 1}: укажите сумму больше 0`)
+        return
+      }
+    }
     const items = draft.items
-      .filter((item) => item.code.trim() !== '' && number(item.quantity) > 0)
+      .filter((item) => !emptyItem(item))
       .map((item) => ({
         id: item.id,
         product_code: item.code.trim(),
@@ -1090,7 +1150,7 @@ export function ReceiptsPage({ user, focus }: { user?: SessionUser; focus?: stri
       comment: draft.comment || null,
       items,
       payments: draft.payments
-        .filter((row) => number(row.amount) > 0 && number(row.rate) > 0)
+        .filter((row) => !emptyPayment(row, defaultPaymentRate))
         .map((row) => ({
           payment_date: row.date,
           amount_currency: row.amount.replace(',', '.'),
@@ -1100,7 +1160,7 @@ export function ReceiptsPage({ user, focus }: { user?: SessionUser; focus?: stri
           comment: row.comment.trim() === '' ? null : row.comment.trim(),
         })),
       expenses: draft.expenses
-        .filter((row) => number(row.amount) > 0)
+        .filter((row) => !emptyExpense(row))
         .map((row) => ({
           amount_currency: row.amount.replace(',', '.'),
           currency: row.currency,
@@ -1204,10 +1264,19 @@ export function ReceiptsPage({ user, focus }: { user?: SessionUser; focus?: stri
   // Переход из журнала: открыть карточку по адресу #/receipt/<id>.
   useEffect(() => {
     const id = focus?.[0]
-    if (!id || draft?.id === id) return
+    if (!id || draftRef.current?.id === id) return
     // Закрытая карточка снимает адрес; старый focus не должен открыть её снова.
     if (window.location.hash !== `#/receipt/${id}`) return
     const open = (batch: Batch) => {
+      const current = draftRef.current
+      if (
+        dirtyRef.current &&
+        current &&
+        current.id !== batch.id &&
+        !window.confirm('В карточке есть несохранённые изменения. Открыть другую?')
+      ) {
+        return
+      }
       setMonth(batch.batch_date.slice(0, 7))
       setDay(batch.batch_date)
       startEdit(batch)
@@ -1232,7 +1301,7 @@ export function ReceiptsPage({ user, focus }: { user?: SessionUser; focus?: stri
     return () => {
       alive = false
     }
-  }, [focus, batches, draft?.id, startEdit])
+  }, [focus, batches, startEdit])
 
   /** Открыть партию из списка дня. */
   const openBatch = (batch: Batch) => {
@@ -1243,6 +1312,8 @@ export function ReceiptsPage({ user, focus }: { user?: SessionUser; focus?: stri
     setCustoms(null)
     setSavedHint(null)
     startEdit(batch)
+    // Выбранная партия отражается в адресе: ссылку можно открыть заново.
+    window.location.hash = `#/receipt/${batch.id}`
     if (window.scrollY > 0) window.scrollTo({ top: 0 })
   }
 

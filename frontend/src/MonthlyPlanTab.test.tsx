@@ -163,6 +163,55 @@ describe('MonthlyPlanTab', () => {
     expect(await screen.findByText('План месяца сохранён')).toBeInTheDocument()
   })
 
+  it('перед сменой месяца сохраняет несохранённые правки', async () => {
+    mockApi(
+      routes({
+        'PUT /api/v1/monthly-sales-plans/2026/12': {
+          body: {
+            ...PLAN,
+            changed_lines: 1,
+            items: [{ ...PLAN.items[0], quantity: '110.000' }, PLAN.items[1]],
+          },
+        },
+      }),
+    )
+    render(<MonthlyPlanTab user={SALES} year={2026} managers={[]} />)
+    await userEvent.selectOptions(await screen.findByLabelText('Месяц плана'), '12')
+
+    const input = await screen.findByLabelText('Количество Изюм')
+    await userEvent.clear(input)
+    await userEvent.type(input, '110')
+    await userEvent.selectOptions(screen.getByLabelText('Месяц плана'), '2')
+
+    await waitFor(() => expect(putBodies()).toHaveLength(1))
+    expect(putBodies()[0]).toContain('"quantity":"110"')
+    await waitFor(() => {
+      expect(screen.getByLabelText('Месяц плана')).toHaveValue('2')
+    })
+  })
+
+  it('не меняет месяц, если сохранение не удалось', async () => {
+    mockApi(
+      routes({
+        'PUT /api/v1/monthly-sales-plans/2026/12': {
+          status: 500,
+          body: { detail: 'Сервер недоступен' },
+        },
+      }),
+    )
+    render(<MonthlyPlanTab user={SALES} year={2026} managers={[]} />)
+    await userEvent.selectOptions(await screen.findByLabelText('Месяц плана'), '12')
+
+    const input = await screen.findByLabelText('Количество Изюм')
+    await userEvent.clear(input)
+    await userEvent.type(input, '110')
+    await userEvent.selectOptions(screen.getByLabelText('Месяц плана'), '2')
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('Сервер недоступен')
+    expect(screen.getByLabelText('Месяц плана')).toHaveValue('12')
+    expect(screen.getByLabelText('Количество Изюм')).toHaveValue('110')
+  })
+
   it('не открывает план до окна пересмотра', async () => {
     mockApi(
       routes({

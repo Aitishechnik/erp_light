@@ -483,10 +483,13 @@ def _items_out(
         needed = months
         if item.norm is not None and item.norm > 0 and closed_months:
             fact_by_month = facts_by_product.get(item.sales_product_id, {})
-            needed = {
-                month: (fact_by_month.get(month, ZERO) if month in closed_months else quantity)
-                for month, quantity in months.items()
-            }
+            needed = dict(months)
+            # Продажа могла прийти в месяц, которого нет в плановой строке:
+            # для закрытого месяца факт важнее плана, иначе такая продажа
+            # выпадет из потребности и покрытия.
+            for month in closed_months:
+                if month in needed or month in fact_by_month:
+                    needed[month] = fact_by_month.get(month, ZERO)
         if item.alternative_of_id is None:
             if item.norm is not None and item.norm > 0:
                 schedules[item.id] = need.split_by_norm(
@@ -1019,6 +1022,13 @@ def update_items(
 
 
 def _ensure_source_acknowledged(db: Session, plan: PurchasePlan) -> None:
+    state, _ = need.annual_state(db, plan.year)
+    if state != "ok":
+        raise PlanError(
+            "Годовой план продаж ещё не согласован окончательно — "
+            "план закупок нельзя отправлять и утверждать по старому снимку",
+            status_code=409,
+        )
     if _source_changes(db, plan):
         raise PlanError(
             "План продаж изменился — примите изменения к сведению перед отправкой",

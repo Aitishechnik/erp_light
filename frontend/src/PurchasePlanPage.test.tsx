@@ -792,6 +792,59 @@ describe('PurchasePlanPage', () => {
     })
   })
 
+  it('перед принятием изменений сохраняет несохранённые строки', async () => {
+    const user = userEvent.setup()
+    const changed = plan({
+      source: {
+        ...plan().source,
+        state: 'changed',
+        title: 'План продаж пересмотрен после составления плана закупок',
+      },
+    })
+    mockApi(
+      routes([changed], {
+        'PUT /api/v1/purchase-plans/plan-1/items': { body: changed },
+        'POST /api/v1/purchase-plans/plan-1/acknowledge-source': { body: changed },
+      }),
+    )
+    render(<PurchasePlanPage user={DIRECTOR} />)
+
+    expect(await screen.findByTestId('source-alert')).toHaveTextContent('План продаж пересмотрен')
+    const coefficient = await screen.findByLabelText('Коэффициент FIN-1 1')
+    await user.clear(coefficient)
+    await user.type(coefficient, '0.2')
+    await user.click(screen.getByTestId('source-ack'))
+
+    await waitFor(() => {
+      expect(putBodies().some((body) => body.includes('"quantity":"60"'))).toBe(true)
+      expect(calls().some((url) => url.includes('/acknowledge-source'))).toBe(true)
+    })
+    const putIndex = calls().findIndex((url) => url.includes('/items'))
+    const ackIndex = calls().findIndex((url) => url.includes('/acknowledge-source'))
+    expect(putIndex).toBeGreaterThan(-1)
+    expect(putIndex).toBeLessThan(ackIndex)
+  })
+
+  it('при смене года с несохранёнными строками сначала сохраняет план', async () => {
+    const user = userEvent.setup()
+    mockApi(
+      routes([plan()], {
+        'PUT /api/v1/purchase-plans/plan-1/items': { body: plan() },
+      }),
+    )
+    render(<PurchasePlanPage user={DIRECTOR} />)
+
+    const coefficient = await screen.findByLabelText('Коэффициент FIN-1 1')
+    await user.clear(coefficient)
+    await user.type(coefficient, '0.2')
+    await user.click(screen.getByRole('button', { name: 'Следующий год' }))
+
+    await waitFor(() => {
+      expect(putBodies().some((body) => body.includes('"quantity":"60"'))).toBe(true)
+    })
+    expect(await screen.findByTestId('purchase-no-plan')).toHaveTextContent(String(YEAR + 1))
+  })
+
   it('исполнительный директор утверждает план на проверке', async () => {
     const user = userEvent.setup()
     mockApi(

@@ -89,7 +89,7 @@ def test_commercial_department_only(client: TestClient, login: Link) -> None:
 
     # Закупки трекер не видят вовсе.
     login("purchase")
-    assert client.get("/api/v1/tasks").json() == []
+    assert client.get("/api/v1/tasks").status_code == 403
     assert client.get(f"/api/v1/tasks/{task['id']}").status_code == 403
 
 
@@ -1100,3 +1100,55 @@ def test_step_dates_in_floating_task(client: TestClient, login: Link) -> None:
     assert added.status_code == 200, added.text
     step = added.json()["steps"][0]
     assert (step["start_date"], step["due_date"]) == (day(2), day(3))
+
+
+def test_blocked_task_is_not_overdue_even_when_master_is_late(
+    client: TestClient, login: Link
+) -> None:
+    master = new_task(
+        client,
+        login,
+        title="Мастер",
+        assignee=SALES,
+        start_date=day(-20),
+        due_date=day(-3),
+    )
+    dependent = new_task(
+        client,
+        login,
+        title="Зависимая",
+        assignee=SALES2,
+        start_date=day(-10),
+        due_date=day(-5),
+    )
+    _link(client, login, dependent["id"], master["id"])
+    shown = _row(client, login, dependent["id"])
+    assert shown["is_blocked"] is True
+    assert shown["is_overdue"] is False
+
+
+def test_step_report_is_not_required_before_shifted_due_date(
+    client: TestClient, login: Link
+) -> None:
+    master = new_task(
+        client,
+        login,
+        title="Мастер",
+        assignee=SALES,
+        start_date=day(5),
+        due_date=day(10),
+    )
+    dependent = new_task(
+        client,
+        login,
+        title="Зависимая",
+        assignee=SALES2,
+        start_date=day(-10),
+        due_date=day(3),
+        steps=[{"title": "Этап", "start_date": day(-10), "due_date": day(-1)}],
+    )
+    _link(client, login, dependent["id"], master["id"])
+    shown = _row(client, login, dependent["id"])
+    assert shown["is_blocked"] is True
+    assert shown["steps"][0]["due_date"] == day(14)
+    assert shown["steps"][0]["needs_report"] is False

@@ -27,7 +27,7 @@ from app.models.audit import AuditEvent
 from app.models.auth import ROLE_IMPORT_MANAGER, ROLE_PURCHASE_DIRECTOR, User
 from app.models.planning import PurchasePlan, PurchasePlanItem
 from app.models.sales import SalesFact
-from app.services import audit_service
+from app.services import audit_service, month_result_service
 from app.services import purchase_need as need
 
 ZERO = Decimal("0")
@@ -118,10 +118,7 @@ def notify_overperformance(
         return 0
     db.flush()
 
-    plan_month = {
-        product_id: position.months.get(month, ZERO)
-        for product_id, position in need.need_positions(db, year).items()
-    }
+    plan_month = month_result_service.plan_quantities(db, year, month)
     facts = db.execute(
         select(SalesFact.product_id, func.sum(SalesFact.quantity))
         .where(SalesFact.year == year, SalesFact.month == month)
@@ -204,10 +201,7 @@ def notify_underperformance(
         return 0
     db.flush()
 
-    plan_month = {
-        product_id: position.months.get(month, ZERO)
-        for product_id, position in need.need_positions(db, year).items()
-    }
+    plan_month = month_result_service.plan_quantities(db, year, month)
     facts = db.execute(
         select(SalesFact.product_id, func.sum(SalesFact.quantity))
         .where(SalesFact.year == year, SalesFact.month == month)

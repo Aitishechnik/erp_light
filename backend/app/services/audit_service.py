@@ -23,7 +23,7 @@ from sqlalchemy.sql.elements import ColumnElement
 
 from app.models.audit import AuditEvent, AuditEventRead
 from app.models.auth import ROLE_ADMIN, ROLE_EXECUTIVE_DIRECTOR, ROLE_TITLES, User
-from app.permissions import can, scope_of
+from app.permissions import can, can_access, scope_of
 from app.schemas.audit import AuditEventOut, MessagesOut
 
 # Сколько строк отдаём по умолчанию и максимум за раз.
@@ -312,6 +312,8 @@ def cleanup_suggestion(
     db: Session, user: User, *, today: date | None = None
 ) -> dict[str, int] | None:
     """Сколько записей прошлого года есть и за какой это год."""
+    if not can_access(user, "journal", "cleanup", None):
+        return None
     target = cleanup_year_for(today or date.today())
     if target is None:
         return None
@@ -331,7 +333,7 @@ def cleanup_suggestion(
 
 def maybe_offer_cleanup(db: Session, user: User, *, today: date | None = None) -> None:
     """Раз в месяц, начиная с марта, предлагать директору очистить журнал за прошлый год."""
-    if not can(user, "journal", "cleanup"):
+    if not can_access(user, "journal", "cleanup", None):
         return
     current = today or date.today()
     suggestion = cleanup_suggestion(db, user, today=current)
@@ -365,7 +367,7 @@ def maybe_offer_cleanup(db: Session, user: User, *, today: date | None = None) -
 
 def cleanup_journal(db: Session, user: User, year: int) -> int:
     """Удалить записи обычного журнала за год. Действия админа не трогаем."""
-    if not can(user, "journal", "cleanup"):
+    if not can_access(user, "journal", "cleanup", None):
         raise AuditError("Очистить журнал может только тот, кому это разрешено")
     if year >= date.today().year:
         raise AuditError("Чистить можно только прошлые годы", status_code=400)

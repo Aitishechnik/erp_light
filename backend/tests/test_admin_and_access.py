@@ -3,7 +3,11 @@
 from datetime import date, timedelta
 
 from fastapi.testclient import TestClient
+from sqlalchemy import select
+from sqlalchemy.orm import Session
 
+from app.models.access import RolePermission
+from app.models.auth import User
 from app.services.auth import hash_password, verify_password
 
 
@@ -71,6 +75,43 @@ def test_access_constructor_lists_six_levels(client: TestClient, login) -> None:
     blocks = {row["key"]: row for row in body["blocks"]}
     assert blocks["sales_plans"]["scoped"] is True
     assert blocks["users"]["scoped"] is False
+
+
+def test_company_wide_action_cannot_be_limited_to_own(client: TestClient, login) -> None:
+    login("admin")
+    response = client.put(
+        "/api/v1/access/sales_manager",
+        json={"rights": {"sales_plans": {"actions": ["view", "edit", "dispatch"], "scope": "own"}}},
+    )
+    assert response.status_code == 400
+    assert "нельзя ограничить" in response.json()["detail"]
+
+
+def test_own_scope_does_not_allow_dispatch_of_foreign_plan(
+    client: TestClient, login, db_session: Session
+) -> None:
+    """Даже старая настройка «свои» не должна пропускать чужой план."""
+    db_session.add(
+        RolePermission(
+            role="sales_manager",
+            block="sales_plans",
+            actions=["view", "edit", "dispatch"],
+            scope="own",
+        )
+    )
+    db_session.commit()
+    sales2 = db_session.execute(select(User).where(User.login == "sales2")).scalars().one()
+    login("admin")
+    created = client.post(
+        "/api/v1/sales-plans",
+        json={"year": 2030, "manager_id": str(sales2.id)},
+    )
+    assert created.status_code == 201, created.text
+    plan_id = created.json()["id"]
+
+    login("sales")
+    response = client.post(f"/api/v1/sales-plans/{plan_id}/send-to-fill")
+    assert response.status_code == 403
 
 
 def test_admin_creates_user_who_can_log_in(client: TestClient, login, logout) -> None:

@@ -219,6 +219,7 @@ export function FutureProductsPage({ user }: { user: SessionUser }) {
             aria-label="Название будущей позиции"
             placeholder="Название без кода 1С"
             value={form.name}
+            maxLength={255}
             onChange={(event) => setForm({ ...form, name: event.target.value })}
             required
           />
@@ -322,6 +323,7 @@ export function FutureProductsPage({ user }: { user: SessionUser }) {
                       <input
                         aria-label={`Новое название ${row.name}`}
                         value={editForm.name}
+                        maxLength={255}
                         onChange={(event) => setEditForm({ ...editForm, name: event.target.value })}
                       />
                     </td>

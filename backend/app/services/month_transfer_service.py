@@ -20,6 +20,7 @@ from __future__ import annotations
 import uuid
 from dataclasses import dataclass, field
 from decimal import Decimal
+from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
@@ -27,11 +28,12 @@ from sqlalchemy.orm import Session
 
 from app.models.auth import User
 from app.models.planning import SalesPlan, SalesPlanCorrection, SalesPlanCorrectionItem
-from app.models.sales import DECISION_TITLES
-from app.permissions import can
+from app.models.sales import DECISION_TITLES, MonthTransferLink
+from app.permissions import can_access
 from app.schemas.planning import SalesPlanCorrectionCreate
 from app.services import audit_service, month_close_service, month_result_service
 from app.services import sales_plan_correction_service as correction_service
+from app.services.month_lock import lock_month
 from app.services.plan_freeze import editable_months
 
 ZERO = Decimal("0")
@@ -113,27 +115,37 @@ def _month_label(month: int) -> str:
     return names[month - 1]
 
 
-def transfer_drafts(db: Session, user: User, year: int, month: int) -> TransferResult:
-    """Создать черновики корректировок по недобору закрытого месяца."""
-    if not can(user, "month_results", "close"):
-        raise TransferError(
-            "Черновики переноса создаёт коммерческий или исполнительный директор",
-            status_code=403,
-        )
-    state = month_close_service.get_result(db, year, month)
-    if state is None:
-        raise TransferError("Сначала закройте месяц — перенос делается по снимку")
-    if state.decision != "transfer_sales":
-        raise TransferError(
-            "Решение месяца — не «Перенести в план продаж». "
-            "Перенос в план закупок оформляется пересмотром плана закупок"
-        )
-    if state.target_year is None or state.target_month is None:
-        raise TransferError("В решении не указан месяц переноса")
-
-    summary = month_result_service.month_summary(db, user, year, month)
+def _shortfalls(
+    db: Session, user: User, year: int, month: int, state: Any
+) -> tuple[
+    dict[uuid.UUID | None, dict[tuple[uuid.UUID, uuid.UUID], Decimal]],
+    dict[uuid.UUID | None, str],
+]:
+    """Недобор по снимку закрытого месяца; старые снимки без id — по живым итогам."""
+    snapshot = state.snapshot or {}
+    rows = snapshot.get("rows") or []
+    by_snapshot = bool(rows) and all(
+        isinstance(row, dict) and {"plan", "fact", "manager_id"} <= set(row) for row in rows
+    )
     shortfalls: dict[uuid.UUID | None, dict[tuple[uuid.UUID, uuid.UUID], Decimal]] = {}
     names: dict[uuid.UUID | None, str] = {}
+    if by_snapshot:
+        for row in rows:
+            plan_quantity = Decimal(str(row.get("plan") or "0"))
+            fact_quantity = Decimal(str(row.get("fact") or "0"))
+            shortfall = plan_quantity - fact_quantity
+            if shortfall <= ZERO:
+                continue
+            manager_id = uuid.UUID(row["manager_id"]) if row.get("manager_id") else None
+            pair_key = (uuid.UUID(row["client_id"]), uuid.UUID(row["product_id"]))
+            shortfalls.setdefault(manager_id, {})
+            shortfalls[manager_id][pair_key] = (
+                shortfalls[manager_id].get(pair_key, ZERO) + shortfall
+            )
+            names[manager_id] = row.get("manager") or "Менеджер не определён"
+        return shortfalls, names
+
+    summary = month_result_service.month_summary(db, user, year, month)
     for row in summary.rows:
         shortfall = row.plan_quantity - row.fact_quantity
         if shortfall <= ZERO:
@@ -144,6 +156,34 @@ def transfer_drafts(db: Session, user: User, year: int, month: int) -> TransferR
             shortfalls[key].get((row.client_id, row.product_id), ZERO) + shortfall
         )
         names[key] = row.manager_name or "Менеджер не определён"
+    return shortfalls, names
+
+
+def transfer_drafts(db: Session, user: User, year: int, month: int) -> TransferResult:
+    """Создать черновики корректировок по недобору закрытого месяца."""
+    if not can_access(user, "month_results", "close", None):
+        raise TransferError(
+            "Черновики переноса создаёт коммерческий или исполнительный директор",
+            status_code=403,
+        )
+    lock_month(db, year, month)
+    state = month_close_service.get_result(db, year, month)
+    if state is None:
+        raise TransferError("Сначала закройте месяц — перенос делается по снимку")
+    if state.status != "closed":
+        raise TransferError(
+            "Месяц открыт заново — перенос делается только по закрытому снимку",
+            status_code=409,
+        )
+    if state.decision != "transfer_sales":
+        raise TransferError(
+            "Решение месяца — не «Перенести в план продаж». "
+            "Перенос в план закупок оформляется пересмотром плана закупок"
+        )
+    if state.target_year is None or state.target_month is None:
+        raise TransferError("В решении не указан месяц переноса")
+
+    shortfalls, names = _shortfalls(db, user, year, month, state)
 
     if not shortfalls:
         raise TransferError("В месяце нет недобора — переносить нечего")
@@ -173,6 +213,25 @@ def transfer_drafts(db: Session, user: User, year: int, month: int) -> TransferR
                 )
             )
             continue
+        existing_link = (
+            db.execute(
+                select(MonthTransferLink).where(
+                    MonthTransferLink.month_result_id == state.id,
+                    MonthTransferLink.snapshot_version == state.version,
+                    MonthTransferLink.manager_id == manager_id,
+                )
+            )
+            .scalars()
+            .one_or_none()
+        )
+        if existing_link is not None:
+            result.skipped.append(
+                DraftSkipped(
+                    manager_name=manager_name,
+                    reason="перенос по этому снимку уже создан",
+                )
+            )
+            continue
         if _open_correction(db, plan.id) is not None:
             result.skipped.append(
                 DraftSkipped(manager_name=manager_name, reason="уже есть открытая корректировка")
@@ -192,6 +251,17 @@ def transfer_drafts(db: Session, user: User, year: int, month: int) -> TransferR
             result.skipped.append(DraftSkipped(manager_name=manager_name, reason=exc.message))
             continue
 
+        db.add(
+            MonthTransferLink(
+                month_result_id=state.id,
+                snapshot_version=state.version,
+                manager_id=manager_id,
+                target_year=state.target_year,
+                target_month=state.target_month,
+                correction_id=correction.id,
+            )
+        )
+        db.flush()
         added = _apply_shortfalls(db, correction.id, pairs, state.target_month)
         if added == 0:
             result.skipped.append(
@@ -282,7 +352,7 @@ def _apply_shortfalls(
             )
         added += 1
     try:
-        db.commit()
+        db.flush()
     except IntegrityError:
         db.rollback()
         return 0

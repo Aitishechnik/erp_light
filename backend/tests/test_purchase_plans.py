@@ -1,5 +1,6 @@
 """План закупок сырья на основании финально согласованного годового плана продаж."""
 
+import uuid
 from datetime import date
 from decimal import Decimal
 from typing import Any
@@ -808,7 +809,6 @@ def test_roles_approval_and_revision_request(
     assert reopened.status_code == 200, reopened.text
     assert reopened.json()["status"] == "draft"
     assert reopened.json()["source"]["revision_requested_at"] is None
-
     login("import")
     assert client.delete(f"/api/v1/purchase-plans/{plan['id']}").status_code == 403
     # Администратор удаляет черновик; проверяем и штатное удаление закупщиком.
@@ -817,6 +817,65 @@ def test_roles_approval_and_revision_request(
     recreated = _create_plan(client, login)
     login("purchase")
     assert client.delete(f"/api/v1/purchase-plans/{recreated['id']}").status_code == 204
+
+
+def test_purchase_plan_cannot_be_submitted_or_approved_while_annual_is_in_revision(
+    client: TestClient, login, catalog: dict[str, Any], db_session: Session
+) -> None:
+    plans = _make_annual(client, login, catalog)
+    plan = _create_plan(client, login)
+    assert _save(client, plan["id"], [_item(catalog)]).status_code == 200
+
+    _correct_sales(
+        client,
+        login,
+        plans["sales"],
+        catalog["customer"],
+        catalog["fin"],
+        1,
+        "120",
+    )
+    login("purchase")
+    submitted = client.post(f"/api/v1/purchase-plans/{plan['id']}/submit")
+    assert submitted.status_code == 409
+    assert "не согласован" in submitted.json()["detail"]
+
+    stored = db_session.get(PurchasePlan, uuid.UUID(plan["id"]))
+    assert stored is not None
+    stored.status = "on_review"
+    db_session.commit()
+    login("executive")
+    approved = client.post(f"/api/v1/purchase-plans/{plan['id']}/approve")
+    assert approved.status_code == 409
+
+
+def test_need_includes_sales_of_closed_month_without_plan_line(
+    client: TestClient, login, catalog: dict[str, Any]
+) -> None:
+    _make_annual(client, login, catalog)
+    plan = _create_plan(client, login)
+    saved = _save(client, plan["id"], [_item(catalog, quantity="100", norm="1")])
+    assert saved.status_code == 200, saved.text
+
+    login("commercial")
+    uploaded = upload_sales(
+        client,
+        sales_xlsx(
+            [("ООО Ромашка", [("Смесь ореховая", "20", "2000")])],
+            period="Март 2027",
+        ),
+    )
+    assert uploaded.status_code == 200, uploaded.text
+    fill_month_reasons(client, YEAR, 3)
+    closed = client.post(f"/api/v1/month-results/{YEAR}/3/close")
+    assert closed.status_code == 200, closed.text
+
+    login("purchase")
+    shown = client.get(f"/api/v1/purchase-plans/{plan['id']}")
+    assert shown.status_code == 200, shown.text
+    item = shown.json()["items"][0]
+    by_month = {row["month"]: Decimal(row["quantity"]) for row in item["need_months"]}
+    assert by_month[3] == Decimal("20.000")
 
 
 def test_source_revision_diff_and_acknowledge(

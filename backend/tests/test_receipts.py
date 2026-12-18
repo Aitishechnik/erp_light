@@ -346,6 +346,28 @@ def test_currency_payment_closes_invoice_and_fixes_rate(
     assert body["finance"]["rate_date"] == DAY
 
 
+def test_decimal_scale_is_validated_before_database_rounding(
+    client: TestClient, login, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    login("purchase")
+    _no_network(monkeypatch)
+    quantity = _put(
+        client,
+        _payload(batch_number="P-SCALE-Q", items=[_item(quantity="0.0004")]),
+        expect=422,
+    )
+    assert quantity.status_code == 422
+    payment = _put(
+        client,
+        _payload(
+            batch_number="P-SCALE-R",
+            payments=[_payment("100.00", "0.0000004")],
+        ),
+        expect=422,
+    )
+    assert payment.status_code == 422
+
+
 def test_fixed_payment_is_not_revalued_when_rate_grows(
     client: TestClient, login, monkeypatch: pytest.MonkeyPatch, db_session: Session
 ) -> None:

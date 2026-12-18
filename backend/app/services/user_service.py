@@ -31,7 +31,7 @@ from app.models.monthly_plans import MonthlySalesPlan
 from app.models.planning import SalesPlan
 from app.schemas.users import PASSWORD_MIN
 from app.services import audit_service
-from app.services.auth import hash_password
+from app.services.auth import hash_password, token_hash
 
 LOGIN_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{2,63}$")
 
@@ -68,8 +68,11 @@ def _validate_password(password: str) -> None:
         raise UserAdminError("Пароль длиннее 128 символов")
 
 
-def _revoke_sessions(db: Session, user_id: uuid.UUID) -> None:
-    db.execute(delete(AuthSession).where(AuthSession.user_id == user_id))
+def _revoke_sessions(db: Session, user_id: uuid.UUID, *, keep_token: str | None = None) -> None:
+    statement = delete(AuthSession).where(AuthSession.user_id == user_id)
+    if keep_token:
+        statement = statement.where(AuthSession.token_hash != token_hash(keep_token))
+    db.execute(statement)
 
 
 def _manager_data(db: Session, user_id: uuid.UUID) -> tuple[int, int, int]:
@@ -229,7 +232,14 @@ def update_user(
     return user
 
 
-def reset_password(db: Session, admin: User, user_id: uuid.UUID, password: str) -> User:
+def reset_password(
+    db: Session,
+    admin: User,
+    user_id: uuid.UUID,
+    password: str,
+    *,
+    keep_token: str | None = None,
+) -> User:
     user = db.get(User, user_id)
     if user is None:
         raise UserAdminError("Сотрудник не найден", status_code=404)
@@ -237,8 +247,7 @@ def reset_password(db: Session, admin: User, user_id: uuid.UUID, password: str) 
         raise UserAdminError("Пароль администратора меняет только он сам", status_code=403)
     _validate_password(password)
     user.password_hash = hash_password(password)
-    if user.id != admin.id:
-        _revoke_sessions(db, user.id)
+    _revoke_sessions(db, user.id, keep_token=keep_token if user.id == admin.id else None)
     audit_service.record(
         db,
         actor=admin,

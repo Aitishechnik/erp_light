@@ -305,6 +305,20 @@ MANAGER_GRANTS: dict[str, frozenset[str]] = {
     "plan_fact": frozenset({"view"}),
 }
 
+# Действия, которые имеют смысл только на конкретном объекте владельца.
+# Остальные действия в этих блоках — общие для отдела: выдать их с охватом
+# «только свои» нельзя, иначе проверка владельца либо бессмысленна, либо
+# позволяет менеджеру утверждать и рассылать чужие планы.
+OWN_ACTIONS: dict[str, frozenset[str]] = {
+    "sales_plans": frozenset({"view", "edit", "submit", "delete"}),
+    "corrections": frozenset({"view", "propose"}),
+    "monthly_plan": frozenset({"view", "edit"}),
+    "month_results": frozenset({"view", "reasons"}),
+    "plan_fact": frozenset({"view"}),
+    "tasks": frozenset({"view"}),
+    "journal": frozenset({"view"}),
+}
+
 
 def _manager_allows(user: User, block: str, action: str) -> bool:
     """Разрешает ли личный статус менеджера действие сверх должности."""
@@ -339,6 +353,22 @@ def can(user: User, block: str, action: str) -> bool:
     if rights is not None and action in rights.actions:
         return True
     return _manager_allows(user, block, action)
+
+
+def can_access(user: User, block: str, action: str, owner_id: object | None) -> bool:
+    """Может ли пользователь сделать действие над объектом владельца.
+
+    Один helper для всех сервисов: сначала проверяем право, затем охват.
+    Для общих действий (утверждение, рассылка, закрытие месяца) охват «свои»
+    не даёт доступа ни к какому объекту — такие действия всегда требуют ``all``.
+    """
+    if not can(user, block, action):
+        return False
+    if scope_for(user, block, action) == "all":
+        return True
+    if action not in OWN_ACTIONS.get(block, frozenset()):
+        return False
+    return owner_id is not None and owner_id == user.id
 
 
 def scope_of(user: User, block: str) -> str:

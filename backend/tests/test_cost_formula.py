@@ -360,3 +360,60 @@ def test_split_fixed_rub_keeps_total_exact() -> None:
         Decimal("5.00"),
         Decimal("5.00"),
     ]
+
+
+def test_rounded_invoice_is_used_for_cost_not_raw_unit_times_quantity() -> None:
+    finance = calculate_finance(
+        [ItemInput(unit_price_currency=Decimal("0.0050"), quantity=Decimal("1"))],
+        cbr_rate=Decimal("90"),
+    )
+    assert finance.invoice_total_currency == Decimal("0.01")
+    assert finance.final_cost_rub == Decimal("0.90")
+
+
+def test_taxes_before_and_after_customs_use_same_rounded_row_amounts() -> None:
+    item = ItemInput(
+        unit_price_currency=Decimal("0.3333"),
+        quantity=Decimal("1"),
+        duty_percent=Decimal("5"),
+        vat_percent=Decimal("22"),
+    )
+    before = calculate_finance([item], cbr_rate=Decimal("90"))
+    assert before.duty_rub == Decimal("1.80")
+    assert before.vat_rub == Decimal("7.20")
+
+    lines = customs_lines([item])
+    assert customs_totals_rub(lines, Decimal("90")) == (Decimal("1.80"), Decimal("7.20"))
+    after = calculate_finance(
+        [
+            ItemInput(
+                unit_price_currency=Decimal("0.3333"),
+                quantity=Decimal("1"),
+                duty_percent=Decimal("5"),
+                vat_percent=Decimal("22"),
+                duty_fixed_rub=Decimal("1.80"),
+                vat_fixed_rub=Decimal("7.20"),
+            )
+        ],
+        cbr_rate=Decimal("90"),
+    )
+    assert after.final_cost_rub == before.final_cost_rub == Decimal("38.70")
+
+
+def test_expenses_are_split_to_the_kopeck_and_do_not_lose_a_cent() -> None:
+    finance = calculate_finance(
+        [
+            ItemInput(unit_price_currency=Decimal("1"), quantity=Decimal("1")),
+            ItemInput(unit_price_currency=Decimal("1"), quantity=Decimal("1")),
+            ItemInput(unit_price_currency=Decimal("1"), quantity=Decimal("1")),
+        ],
+        cbr_rate=Decimal("1"),
+        expenses_rub=Decimal("100.00"),
+    )
+    assert sum((item.expenses_rub for item in finance.items), Decimal("0")) == Decimal("100.00")
+    assert [item.expenses_rub for item in finance.items] == [
+        Decimal("33.34"),
+        Decimal("33.33"),
+        Decimal("33.33"),
+    ]
+    assert finance.final_cost_rub == Decimal("103.00")

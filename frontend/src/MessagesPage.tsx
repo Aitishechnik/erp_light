@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import type { AuditEvent, SessionUser } from './api'
 import {
+  can,
   cleanupJournal,
   errorMessage,
   fetchCleanupSuggestion,
@@ -58,14 +59,19 @@ export function MessagesPage({ user }: Props) {
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const [cleanup, setCleanup] = useState<{ year: number; events: number } | null>(null)
+  const mayViewJournal = can(user, 'journal', 'view')
+  const mayCleanup = can(user, 'journal', 'cleanup')
 
   useEffect(() => {
     let alive = true
-    Promise.all([
-      fetchJournal({ limit: JOURNAL_PAGE }),
-      fetchMessages({ limit: 100 }),
-      fetchCleanupSuggestion().catch(() => null),
-    ])
+    // Без права на журнал его не запрашиваем: иначе 403 роняет и личные сообщения.
+    const journal = mayViewJournal
+      ? fetchJournal({ limit: JOURNAL_PAGE })
+      : Promise.resolve<AuditEvent[]>([])
+    const cleanupSuggestion = mayCleanup
+      ? fetchCleanupSuggestion().catch(() => null)
+      : Promise.resolve(null)
+    Promise.all([journal, fetchMessages({ limit: 100 }), cleanupSuggestion])
       .then(([journal, inbox, suggestion]) => {
         if (!alive) return
         setRows(journal)
@@ -79,7 +85,7 @@ export function MessagesPage({ user }: Props) {
     return () => {
       alive = false
     }
-  }, [])
+  }, [mayViewJournal, mayCleanup])
 
   const visible = useMemo(() => {
     const needle = search.trim().toLowerCase()
@@ -127,7 +133,7 @@ export function MessagesPage({ user }: Props) {
     try {
       const done = await cleanupJournal(cleanup.year)
       setCleanup(null)
-      setRows(await fetchJournal({ limit: JOURNAL_PAGE }))
+      if (mayViewJournal) setRows(await fetchJournal({ limit: JOURNAL_PAGE }))
       setError(`Журнал за ${cleanup.year} год очищен: удалено записей ${done.deleted}`)
     } catch (err) {
       setError(errorMessage(err))

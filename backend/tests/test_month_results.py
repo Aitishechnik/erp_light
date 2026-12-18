@@ -13,7 +13,10 @@ from sqlalchemy.orm import Session
 from app.models.auth import User
 from app.models.counterparties import Counterparty
 from app.models.domain import Product
-from app.models.planning import SalesPlan, SalesPlanItem
+from app.models.monthly_plans import MonthlySalesPlan, MonthlySalesPlanItem
+from app.models.planning import PurchasePlan, PurchasePlanItem, SalesPlan, SalesPlanItem
+from app.models.sales import SalesFact
+from app.services import purchase_signal_service
 from app.services.plan_freeze import editable_months
 from tests.helpers import fill_month_reasons
 
@@ -209,6 +212,30 @@ def test_unmatched_product_goes_to_queue_and_alias(
     assert again.status_code == 200, again.text
     assert again.json()["rows_failed"] == 0
     assert month(client)["unmatched"] == []
+
+
+def test_future_placeholder_does_not_steal_sale_from_real_product(
+    client: TestClient, login, catalog: dict[str, Any], db_session: Session
+) -> None:
+    db_session.add(
+        Product(
+            code="FUT-AUDIT",
+            name=catalog["fin"].name,
+            kind="finished",
+            unit="шт",
+            is_future=True,
+        )
+    )
+    db_session.commit()
+    login("commercial")
+    response = upload_sales(
+        client,
+        sales_xlsx([("ООО Ромашка", [(catalog["fin"].name, "1", "10")])]),
+    )
+    assert response.status_code == 200, response.text
+    summary = month(client)
+    assert summary["unmatched"] == []
+    assert summary["rows"][0]["product_id"] == str(catalog["fin"].id)
 
 
 def test_ambiguous_name_is_not_guessed(client: TestClient, login, db_session: Session) -> None:
@@ -934,6 +961,37 @@ def test_transfer_draft_creates_correction(
     ]
 
 
+def test_transfer_draft_is_idempotent_after_correction_approval(
+    client: TestClient, login, catalog: dict[str, Any], db_session: Session
+) -> None:
+    login("commercial")
+    body = _ready_to_transfer(client, db_session, catalog)
+    correction_id = body["created"][0]["correction_id"]
+    assert client.post(f"/api/v1/sales-plan-corrections/{correction_id}/submit").status_code == 200
+    assert client.post(f"/api/v1/sales-plan-corrections/{correction_id}/approve").status_code == 200
+
+    repeated = client.post("/api/v1/month-results/2026/10/transfer-draft")
+    assert repeated.status_code == 200, repeated.text
+    again = repeated.json()
+    assert again["created"] == []
+    assert again["skipped"][0]["reason"] == "перенос по этому снимку уже создан"
+
+
+def test_transfer_draft_does_not_work_for_reopened_month(
+    client: TestClient, login, catalog: dict[str, Any], db_session: Session
+) -> None:
+    login("commercial")
+    _ready_to_transfer(client, db_session, catalog)
+    reopened = client.post(
+        "/api/v1/month-results/2026/10/reopen",
+        json={"reason": "нужно уточнить факт"},
+    )
+    assert reopened.status_code == 200, reopened.text
+    draft = client.post("/api/v1/month-results/2026/10/transfer-draft")
+    assert draft.status_code == 409
+    assert "открыт заново" in draft.json()["detail"]
+
+
 def test_transfer_draft_needs_decision_and_closed_month(
     client: TestClient, login, catalog: dict[str, Any], db_session: Session
 ) -> None:
@@ -1004,3 +1062,107 @@ def test_executive_approves_correction(
     approved = client.post(f"/api/v1/sales-plan-corrections/{correction_id}/approve")
     assert approved.status_code == 200, approved.text
     assert approved.json()["status"] == "approved"
+
+
+def test_close_blocks_unmatched_queue_even_without_match_permission(
+    client: TestClient, login, catalog: dict[str, Any]
+) -> None:
+    login("admin")
+    saved = client.put(
+        "/api/v1/access/commercial_director",
+        json={"rights": {"month_results": {"actions": ["view", "close"], "scope": "all"}}},
+    )
+    assert saved.status_code == 200, saved.text
+
+    login("commercial")
+    uploaded = upload_sales(
+        client,
+        sales_xlsx(
+            [
+                (
+                    "ООО Ромашка",
+                    [("Смесь ореховая", "1", "10"), ("Загадочный товар", "1", "10")],
+                )
+            ]
+        ),
+    )
+    assert uploaded.status_code == 200, uploaded.text
+    closed = client.post("/api/v1/month-results/2026/10/close")
+    assert closed.status_code == 409
+    assert "очереди сопоставления" in closed.json()["detail"]
+
+
+def test_overdue_monthly_draft_is_used_by_purchase_signals(
+    db_session: Session, catalog: dict[str, Any], users
+) -> None:
+    manager = _user(db_session, "sales")
+    annual = _plan(
+        db_session,
+        manager,
+        [(catalog["customer"], catalog["fin"], "100.000")],
+        year=2025,
+        month_number=1,
+    )
+    monthly = MonthlySalesPlan(
+        year=2025,
+        month=1,
+        manager_id=manager.id,
+        status="draft",
+    )
+    monthly.items = [
+        MonthlySalesPlanItem(
+            client_id=catalog["customer"].id,
+            product_id=catalog["fin"].id,
+            annual_quantity=Decimal("100.000"),
+            quantity=Decimal("150.000"),
+            reason="план месяца выше годового",
+        )
+    ]
+    fact = SalesFact(
+        year=2025,
+        month=1,
+        client_id=catalog["customer"].id,
+        product_id=catalog["fin"].id,
+        quantity=Decimal("120.000"),
+        amount_rub=Decimal("1200.00"),
+    )
+    purchase = PurchasePlan(
+        year=2025,
+        status="approved",
+        created_by_id=manager.id,
+    )
+    purchase.items = [
+        PurchasePlanItem(
+            sales_product_id=catalog["fin"].id,
+            product_id=catalog["raw"].id,
+            country_id=catalog["thailand"].id,
+            quantity=Decimal("100.000"),
+            norm=Decimal("1.0000"),
+            price_rub=Decimal("10.00"),
+            delivery_days=90,
+        )
+    ]
+    db_session.add_all([annual, monthly, fact, purchase])
+    db_session.commit()
+
+    signalled = purchase_signal_service.notify_overperformance(
+        db_session, actor=manager, year=2025, month=1
+    )
+    assert signalled == 0
+    db_session.refresh(purchase)
+    assert purchase.revision_requested_at is None
+
+
+def test_closed_month_rejects_new_sales_upload(
+    client: TestClient, login, catalog: dict[str, Any], db_session: Session
+) -> None:
+    login("commercial")
+    _deviation_month(client, db_session, catalog)
+    fill_month_reasons(client, 2026, 10)
+    assert client.post("/api/v1/month-results/2026/10/close").status_code == 200
+    blocked = upload_sales(
+        client,
+        sales_xlsx([("ООО Ромашка", [("Смесь ореховая", "1", "10")])]),
+    )
+    assert blocked.status_code == 409
+    assert "Месяц закрыт" in blocked.json()["detail"]

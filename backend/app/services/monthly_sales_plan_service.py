@@ -27,7 +27,7 @@ from app.models.monthly_plans import (
     MonthlySalesPlanItem,
 )
 from app.models.planning import SalesPlan
-from app.permissions import can, scope_for
+from app.permissions import can, can_access, scope_for
 from app.schemas.monthly_plans import (
     MonthlyPlanEventOut,
     MonthlyPlanItemIn,
@@ -83,21 +83,17 @@ def _resolve_manager(user: User, manager_id: uuid.UUID | None) -> uuid.UUID:
 
 
 def _check_view(user: User, manager_id: uuid.UUID) -> None:
-    if not can(user, "monthly_plan", "view"):
-        raise MonthlyPlanError("Помесячный план вам не виден", status_code=403)
-    if scope_for(user, "monthly_plan", "view") == "own" and manager_id != user.id:
+    if not can_access(user, "monthly_plan", "view", manager_id):
         raise MonthlyPlanError("Этот план вам не виден", status_code=403)
 
 
 def _check_editor(user: User, manager_id: uuid.UUID) -> None:
-    if not can(user, "monthly_plan", "edit"):
-        raise MonthlyPlanError("Правка плана вам недоступна", status_code=403)
-    if scope_for(user, "monthly_plan", "edit") == "own" and manager_id != user.id:
+    if not can_access(user, "monthly_plan", "edit", manager_id):
         raise MonthlyPlanError("Правка плана вам недоступна", status_code=403)
 
 
-def _check_commercial(user: User) -> None:
-    if not can(user, "monthly_plan", "approve"):
+def _check_commercial(user: User, manager_id: uuid.UUID) -> None:
+    if not can_access(user, "monthly_plan", "approve", manager_id):
         raise MonthlyPlanError("Утверждать помесячный план вам недоступно", status_code=403)
 
 
@@ -122,6 +118,19 @@ def _load(db: Session, year: int, month: int, manager_id: uuid.UUID) -> MonthlyS
         .scalars()
         .one_or_none()
     )
+
+
+def _lock_plan(db: Session, year: int, month: int, manager_id: uuid.UUID) -> None:
+    """Не дать двум окнам одновременно заменить строки одного месяца."""
+    db.execute(
+        select(MonthlySalesPlan.id)
+        .where(
+            MonthlySalesPlan.year == year,
+            MonthlySalesPlan.month == month,
+            MonthlySalesPlan.manager_id == manager_id,
+        )
+        .with_for_update()
+    ).first()
 
 
 def _require(db: Session, year: int, month: int, manager_id: uuid.UUID) -> MonthlySalesPlan:
@@ -312,8 +321,12 @@ def get_plan(
             )
         plan = _create_from_annual(db, user, year, month, target)
     elif plan.status == "draft" and window_state(year, month) == "closed":
-        _auto_approve(db, plan)
+        # Два одновременных GET не должны записать два события автоутверждения.
+        _lock_plan(db, year, month, target)
         plan = _require(db, year, month, target)
+        if plan.status == "draft":
+            _auto_approve(db, plan)
+            plan = _require(db, year, month, target)
     return _serialize(db, plan, user)
 
 
@@ -341,6 +354,7 @@ def update_items(
     """Полная замена строк месяца; причина обязательна для каждой изменённой строки."""
     target = _resolve_manager(user, manager_id)
     _check_editor(user, target)
+    _lock_plan(db, year, month, target)
     if window_state(year, month) != "open":
         raise MonthlyPlanError(
             "Окно пересмотра закрыто: правки — только с 23-го числа предыдущего месяца "
@@ -464,7 +478,8 @@ def approve(
 ) -> MonthlyPlanOut:
     """Коммерческий директор утверждает месячный план."""
     target = _resolve_manager(user, manager_id)
-    _check_commercial(user)
+    _check_commercial(user, target)
+    _lock_plan(db, year, month, target)
     plan = _require(db, year, month, target)
     if plan.status != "draft":
         raise MonthlyPlanError("План уже утверждён", status_code=409)

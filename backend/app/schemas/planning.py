@@ -16,7 +16,9 @@ class SalesPlanItemIn(BaseModel):
     client_id: uuid.UUID = Field(description="Клиент, по которому планируется продажа")
     product_id: uuid.UUID
     month: int = Field(ge=1, le=12)
-    quantity: Decimal = Field(ge=0, description="Количество на месяц")
+    quantity: Decimal = Field(
+        ge=0, max_digits=15, decimal_places=3, description="Количество на месяц"
+    )
     notes: str | None = Field(default=None, max_length=255)
 
 
@@ -114,18 +116,26 @@ class PurchasePlanItemIn(BaseModel):
     product_id: uuid.UUID = Field(description="Закупаемое сырьё")
     country_id: uuid.UUID = Field(description="Страна происхождения: срок доставки")
     quantity: Decimal = Field(
-        gt=0, le=Decimal("999999999999.999"), description="Годовое количество"
+        gt=0,
+        le=Decimal("999999999999.999"),
+        max_digits=15,
+        decimal_places=3,
+        description="Годовое количество",
     )
     norm: Decimal | None = Field(
         default=None,
         gt=0,
         le=Decimal("999999.9999"),
+        max_digits=15,
+        decimal_places=4,
         description="Норма расхода: единиц сырья на единицу позиции плана продаж",
     )
     price_rub: Decimal | None = Field(
         default=None,
         ge=0,
         le=Decimal("9999999999999.99"),
+        max_digits=15,
+        decimal_places=2,
         description="Цена за единицу, ₽",
     )
     notes: str | None = Field(default=None, max_length=255)

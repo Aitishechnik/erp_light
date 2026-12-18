@@ -244,6 +244,7 @@ export function FutureCounterpartiesPage({ user }: { user: SessionUser }) {
             aria-label="Название будущего контрагента"
             placeholder="Название без карточки 1С"
             value={form.name}
+            maxLength={255}
             onChange={(event) => setForm({ ...form, name: event.target.value })}
             required
           />
@@ -351,6 +352,7 @@ export function FutureCounterpartiesPage({ user }: { user: SessionUser }) {
                       <input
                         aria-label={`Новое название ${row.name}`}
                         value={editForm.name}
+                        maxLength={255}
                         onChange={(event) => setEditForm({ ...editForm, name: event.target.value })}
                       />
                     </td>

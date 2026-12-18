@@ -32,7 +32,9 @@ from app.models.sales import (
     SalesFact,
     SalesFactUnmatched,
 )
-from app.permissions import can, scope_for, scope_of
+from app.permissions import can, can_access, scope_for, scope_of
+from app.services.month_lock import lock_month
+from app.services.monthly_sales_plan_service import window_state
 
 ZERO = Decimal("0")
 
@@ -113,6 +115,13 @@ def _plan_map(
         .scalars()
         .all()
     )
+    # После закрытия окна черновик помесячного плана считается утверждённым:
+    # иначе итоги и сигналы закупкам видят план, который уже нельзя менять,
+    # как отсутствующий, и подменяют его годовым. Статус по-прежнему фиксирует
+    # GET помесячного плана; здесь важна только расчётная семантика.
+    monthly_statuses = (
+        ("approved", "draft") if window_state(year, month) == "closed" else ("approved",)
+    )
     monthly = {
         plan.manager_id: plan
         for plan in db.execute(
@@ -120,7 +129,7 @@ def _plan_map(
             .where(
                 MonthlySalesPlan.year == year,
                 MonthlySalesPlan.month == month,
-                MonthlySalesPlan.status == "approved",
+                MonthlySalesPlan.status.in_(monthly_statuses),
             )
             .options(selectinload(MonthlySalesPlan.items))
         )
@@ -165,6 +174,19 @@ def _plan_map(
                 monthly_item.quantity,
                 manager_id,
             )
+    return result
+
+
+def plan_quantities(db: Session, year: int, month: int) -> dict[uuid.UUID, Decimal]:
+    """План месяца по товару: утверждённый помесячный, иначе годовой.
+
+    Один селектор для итогов, сигналов закупкам и закрытия месяца. Возвращает
+    именно количество на месяц, а не потребность сырья.
+    """
+    plans = _plan_map(db, year, month)
+    result: dict[uuid.UUID, Decimal] = {}
+    for (_client_id, product_id), (quantity, _managers) in plans.items():
+        result[product_id] = result.get(product_id, ZERO) + quantity
     return result
 
 
@@ -271,7 +293,11 @@ def month_summary(db: Session, user: User, year: int, month: int) -> MonthSummar
         month=month,
         plan_approved=_plan_approved(db, year),
         rows=rows,
-        unmatched=month_unmatched(db, year, month) if can(user, "month_results", "match") else [],
+        unmatched=(
+            month_unmatched(db, year, month)
+            if can_access(user, "month_results", "match", None)
+            else []
+        ),
     )
 
 
@@ -363,6 +389,7 @@ def set_reason(
     """Поставить или изменить причину отклонения по строке месяца."""
     if not can(user, "month_results", "reasons"):
         raise ReasonError("Ставить причины вам недоступно", status_code=403)
+    lock_month(db, year, month)
     if _month_closed(db, year, month):
         raise ReasonError("Месяц закрыт — причину менять нельзя", status_code=409)
     if reason not in REASON_CODES:
@@ -416,6 +443,7 @@ def clear_reason(
     """Снять причину: строка снова попадёт в «без причины»."""
     if not can(user, "month_results", "reasons"):
         raise ReasonError("Снимать причины вам недоступно", status_code=403)
+    lock_month(db, year, month)
     if _month_closed(db, year, month):
         raise ReasonError("Месяц закрыт — причину менять нельзя", status_code=409)
     found = _find_row(db, user, year, month, client_id, product_id)

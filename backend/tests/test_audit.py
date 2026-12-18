@@ -14,6 +14,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.models.access import RolePermission
 from app.models.audit import AuditEvent
 from app.models.auth import User
 from app.services import audit_service
@@ -286,3 +287,20 @@ def test_journal_keeps_addressed_messages_after_reading(client: TestClient, logi
     login("sales2")
     other = client.get("/api/v1/audit", params={"limit": 100}).json()
     assert all(row["entity_id"] != task_id for row in other)
+
+
+def test_cleanup_cannot_be_limited_to_own_journal(
+    client: TestClient, login, db_session: Session
+) -> None:
+    db_session.add(
+        RolePermission(
+            role="commercial_director",
+            block="journal",
+            actions=["view", "cleanup"],
+            scope="own",
+        )
+    )
+    db_session.commit()
+    login("commercial")
+    response = client.post("/api/v1/audit/cleanup", json={"year": 2025})
+    assert response.status_code == 403

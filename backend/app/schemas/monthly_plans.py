@@ -18,7 +18,7 @@ class MonthlyPlanItemIn(BaseModel):
 
     client_id: uuid.UUID
     product_id: uuid.UUID
-    quantity: Decimal = Field(ge=0, le=Decimal("999999999999.999"))
+    quantity: Decimal = Field(ge=0, le=Decimal("999999999999.999"), max_digits=15, decimal_places=3)
     reason: str | None = Field(
         default=None,
         max_length=500,

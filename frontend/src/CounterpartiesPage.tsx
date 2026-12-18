@@ -225,6 +225,7 @@ export function CounterpartiesPage({ user, focusId }: { user?: SessionUser; focu
             aria-label="Наименование контрагента"
             placeholder="Наименование"
             value={form.name}
+            maxLength={255}
             onChange={(event) => setForm({ ...form, name: event.target.value })}
             required
           />
@@ -232,6 +233,7 @@ export function CounterpartiesPage({ user, focusId }: { user?: SessionUser; focu
             aria-label="ИНН"
             placeholder="ИНН (необязательно)"
             value={form.inn}
+            maxLength={12}
             onChange={(event) => setForm({ ...form, inn: event.target.value })}
           />
           <input

@@ -304,7 +304,7 @@ describe('NomenclaturePage', () => {
   it('фильтрует по виду и ищет по коду', async () => {
     const user = userEvent.setup()
     mockApi({ '/api/v1/products': { body: PRODUCTS } })
-    render(<NomenclaturePage />)
+    render(<NomenclaturePage user={ADMIN} />)
 
     expect(await screen.findByText('Антиоксидант')).toBeInTheDocument()
     // Отключённые позиции по умолчанию скрыты.
@@ -341,7 +341,7 @@ describe('NomenclaturePage', () => {
         ],
       },
     })
-    render(<NomenclaturePage />)
+    render(<NomenclaturePage user={ADMIN} />)
 
     const table = await screen.findByTestId('products-table')
     // По умолчанию — по коду.
@@ -369,7 +369,7 @@ describe('NomenclaturePage', () => {
     }))
     const user = userEvent.setup()
     mockApi({ '/api/v1/products': { body: many } })
-    render(<NomenclaturePage />)
+    render(<NomenclaturePage user={ADMIN} />)
 
     const table = await screen.findByTestId('products-table')
     await waitFor(() => expect(firstColumn(table)).toHaveLength(250))
@@ -388,9 +388,12 @@ describe('NomenclaturePage', () => {
   it('заводит позицию номенклатуры', async () => {
     const user = userEvent.setup()
     mockApi({ '/api/v1/products': { body: PRODUCTS } })
-    render(<NomenclaturePage />)
+    render(<NomenclaturePage user={ADMIN} />)
 
     await screen.findByText('Антиоксидант')
+    expect(screen.getByLabelText('Код')).toHaveAttribute('maxLength', '64')
+    expect(screen.getByLabelText('Наименование')).toHaveAttribute('maxLength', '255')
+    expect(screen.getByLabelText('Единица')).toHaveAttribute('maxLength', '16')
     await user.type(screen.getByLabelText('Код'), 'ТОВ900')
     await user.type(screen.getByLabelText('Наименование'), 'Грунтовка')
     await user.type(screen.getByLabelText('Единица'), 'л')
@@ -400,6 +403,25 @@ describe('NomenclaturePage', () => {
       JSON.stringify(call[1] ?? {}).includes('ТОВ900'),
     )
     expect(posted).toBe(true)
+  })
+
+  it('роль без права править справочники видит номенклатуру только для чтения', async () => {
+    const readOnly: SessionUser = {
+      id: 'as-1',
+      login: 'assistant',
+      full_name: 'Ассистент отдела продаж',
+      role: 'sales_assistant',
+      role_title: 'Ассистент отдела продаж',
+      permissions: PERMISSIONS.sales_assistant,
+    }
+    mockApi({ '/api/v1/products': { body: PRODUCTS } })
+    render(<NomenclaturePage user={readOnly} />)
+
+    expect(await screen.findByText('Антиоксидант')).toBeInTheDocument()
+    expect(screen.getByTestId('nomenclature-readonly')).toHaveTextContent('Только просмотр')
+    expect(screen.queryByLabelText('Код')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Добавить' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Отключить' })).toBeNull()
   })
 })
 

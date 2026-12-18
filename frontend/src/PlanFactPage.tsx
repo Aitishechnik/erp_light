@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect, useState } from 'react'
+import { type ReactNode, useEffect, useRef, useState } from 'react'
 import {
   errorMessage,
   fetchManagers,
@@ -376,6 +376,7 @@ export function PlanFactPage({ user, initialYear }: { user: SessionUser; initial
   const [detailLoading, setDetailLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
+  const detailSeqRef = useRef(0)
 
   useEffect(() => {
     if (isManager) return
@@ -386,16 +387,23 @@ export function PlanFactPage({ user, initialYear }: { user: SessionUser; initial
 
   useEffect(() => {
     let cancelled = false
+    // Старый год/менеджер и его детализация больше не актуальны.
+    detailSeqRef.current += 1
     setLoading(true)
     setError(null)
+    setSummary(null)
     setExpanded(null)
     setDetail(null)
+    setDetailLoading(false)
     fetchPlanFact(year, managerId || null)
       .then((loaded) => {
         if (!cancelled) setSummary(loaded)
       })
       .catch((err: unknown) => {
-        if (!cancelled) setError(errorMessage(err))
+        if (!cancelled) {
+          setSummary(null)
+          setError(errorMessage(err))
+        }
       })
       .finally(() => {
         if (!cancelled) setLoading(false)
@@ -406,9 +414,11 @@ export function PlanFactPage({ user, initialYear }: { user: SessionUser; initial
   }, [year, managerId])
 
   const openMonth = async (month: number) => {
+    const seq = ++detailSeqRef.current
     if (expanded === month) {
       setExpanded(null)
       setDetail(null)
+      setDetailLoading(false)
       return
     }
     setExpanded(month)
@@ -416,11 +426,12 @@ export function PlanFactPage({ user, initialYear }: { user: SessionUser; initial
     setDetailLoading(true)
     try {
       const loaded = await fetchPlanFactMonth(year, month, managerId || null)
+      if (seq !== detailSeqRef.current) return
       setDetail(loaded)
     } catch (err) {
-      setError(errorMessage(err))
+      if (seq === detailSeqRef.current) setError(errorMessage(err))
     } finally {
-      setDetailLoading(false)
+      if (seq === detailSeqRef.current) setDetailLoading(false)
     }
   }
 
@@ -602,12 +613,25 @@ function MonthRow({
 }) {
   const annual = number(row.annual_quantity)
   const monthly = number(row.monthly_quantity)
+  const monthTitle = MONTH_TITLES[row.month - 1]
   return (
     <>
       <tr className="plan-fact-month" onClick={onToggle}>
         <td>
-          <span className="caret">{isOpen ? '▾' : '▸'}</span>
-          {MONTH_TITLES[row.month - 1]}
+          <button
+            type="button"
+            className="plan-fact-month-toggle"
+            aria-expanded={isOpen}
+            onClick={(event) => {
+              event.stopPropagation()
+              onToggle()
+            }}
+          >
+            <span className="caret" aria-hidden="true">
+              {isOpen ? '▾' : '▸'}
+            </span>
+            {monthTitle}
+          </button>
         </td>
         <td className="num">{formatQty(row.annual_quantity)}</td>
         <td className="num">{formatQty(row.monthly_quantity)}</td>

@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { MonthHistoryItem, MonthResult, MonthRow, Product, SessionUser } from './api'
@@ -133,6 +133,23 @@ function setup(result: MonthResult = RESULT, user: SessionUser = COMMERCIAL) {
   return render(<MonthResultsPage user={user} />)
 }
 
+type Deferred<T> = { promise: Promise<T>; resolve: (value: T) => void }
+
+function deferred<T>(): Deferred<T> {
+  let resolve!: (value: T) => void
+  const promise = new Promise<T>((done) => {
+    resolve = done
+  })
+  return { promise, resolve }
+}
+
+function jsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'Content-Type': 'application/json' },
+  })
+}
+
 describe('Итоги месяца', () => {
   it('показывает план, факт, отклонение и группы', async () => {
     setup()
@@ -148,6 +165,47 @@ describe('Итоги месяца', () => {
     expect(within(table).getByText('80,0 %')).toBeInTheDocument()
     expect(within(table).getByText('вне плана')).toBeInTheDocument()
     expect(within(table).getByText('не продано')).toBeInTheDocument()
+  })
+
+  it('поздний ответ прошлого периода не затирает новый', async () => {
+    const old = deferred<Response>()
+    const firstRow = RESULT.rows[0]
+    if (!firstRow) throw new Error('в фикстуре нет строк')
+    const nextResult: MonthResult = {
+      ...RESULT,
+      year: 2027,
+      rows: [{ ...firstRow, client_name: 'Новый клиент' }],
+    }
+    const calls: string[] = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input)
+        calls.push(url)
+        if (url.includes('/api/v1/month-results?year=2026&month=10')) return old.promise
+        if (url.includes('/api/v1/month-results?year=2027&month=10')) {
+          return jsonResponse(nextResult)
+        }
+        if (url.includes('/api/v1/products')) return jsonResponse(PRODUCTS)
+        return jsonResponse({ detail: `нет мока для ${url}` }, 404)
+      }),
+    )
+    render(<MonthResultsPage user={COMMERCIAL} focus={['2026', '10']} />)
+
+    await waitFor(() => {
+      expect(calls.some((url) => url.includes('year=2026&month=10'))).toBe(true)
+    })
+    fireEvent.change(screen.getByLabelText('Год итогов'), { target: { value: '2027' } })
+    await waitFor(() => {
+      expect(screen.getByTestId('month-table')).toHaveTextContent('Новый клиент')
+    })
+
+    await act(async () => {
+      old.resolve(jsonResponse(RESULT))
+    })
+    // Старый ответ пришёл после нового и не должен вернуть прошлый месяц.
+    expect(screen.getByTestId('month-table')).toHaveTextContent('Новый клиент')
+    expect(screen.getByTestId('month-table')).not.toHaveTextContent('Азбука Вкуса')
   })
 
   it('показывает сводку по менеджерам, когда их несколько', async () => {
@@ -548,6 +606,12 @@ describe('Закрытие месяца и решение', () => {
           String(url).includes('/transfer-draft'),
       )
     expect(call).toBeTruthy()
+
+    // Другой месяц — чужой результат переноса больше не показываем.
+    await user.selectOptions(screen.getByLabelText('Месяц итогов'), '11')
+    await waitFor(() => {
+      expect(screen.queryByTestId('transfer-result')).toBeNull()
+    })
   })
 
   it('закупки не закрывают месяц и не решают за продажи', async () => {

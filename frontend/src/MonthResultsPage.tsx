@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useMemo, useState } from 'react'
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   can,
   clearMonthReason,
@@ -236,20 +236,28 @@ export function MonthResultsPage({ user, focus }: { user: SessionUser; focus?: s
   const [uploadSeq, setUploadSeq] = useState(0)
   const [historyOpen, setHistoryOpen] = useState(false)
   const [history, setHistory] = useState<MonthHistoryItem[] | null>(null)
+  const loadSeqRef = useRef(0)
+  const loadAbortRef = useRef<AbortController | null>(null)
+  const appliedFocusRef = useRef<string | null>(null)
 
   /** Смена периода: панели и сообщения прошлого месяца закрываем, иначе они путают. */
-  const switchPeriod = (nextYear: number, nextMonth: number) => {
-    if (nextYear === year && nextMonth === month) return
-    setYear(nextYear)
-    setMonth(nextMonth)
-    setHistory(null)
-    setHistoryOpen(false)
-    setConfirmClose(false)
-    setReopenOpen(false)
-    setUploadOpen(false)
-    setEditing(null)
-    setNotice(null)
-  }
+  const switchPeriod = useCallback(
+    (nextYear: number, nextMonth: number) => {
+      if (nextYear === year && nextMonth === month) return
+      setYear(nextYear)
+      setMonth(nextMonth)
+      setHistory(null)
+      setHistoryOpen(false)
+      setConfirmClose(false)
+      setReopenOpen(false)
+      setUploadOpen(false)
+      setEditing(null)
+      setNotice(null)
+      // Результат переноса относится к прошлому месяцу — не показываем его в новом.
+      setTransferResult(null)
+    },
+    [year, month],
+  )
 
   const mayMatch = can(user, 'month_results', 'match')
   const mayReason = can(user, 'month_results', 'reasons')
@@ -258,18 +266,41 @@ export function MonthResultsPage({ user, focus }: { user: SessionUser; focus?: s
   const mayHistory = can(user, 'month_results', 'history')
 
   const load = useCallback(async () => {
+    // Поздний ответ прошлого периода не должен перетереть текущий.
+    const seq = ++loadSeqRef.current
+    loadAbortRef.current?.abort()
+    const controller = new AbortController()
+    loadAbortRef.current = controller
     setState({ status: 'loading' })
     try {
-      const result = await fetchMonthResult(year, month)
+      const result = await fetchMonthResult(year, month, controller.signal)
+      if (seq !== loadSeqRef.current) return
       setState({ status: 'ready', result })
     } catch (error) {
+      if (seq !== loadSeqRef.current || controller.signal.aborted) return
       setState({ status: 'error', message: errorMessage(error) })
     }
   }, [year, month])
 
   useEffect(() => {
     void load()
+    return () => {
+      loadAbortRef.current?.abort()
+    }
   }, [load])
+
+  // Адрес из журнала/ссылки может сменить период уже после открытия страницы.
+  useEffect(() => {
+    if (!focus || focus.length === 0) return
+    const key = focus.join('/')
+    if (appliedFocusRef.current === key) return
+    appliedFocusRef.current = key
+    const nextYear = focus[0] ? Number(focus[0]) : year
+    const nextMonth = focus[1] ? Number(focus[1]) : month
+    if (!Number.isFinite(nextYear) || !Number.isFinite(nextMonth)) return
+    if (nextYear === year && nextMonth === month) return
+    switchPeriod(nextYear, nextMonth)
+  }, [focus, year, month, switchPeriod])
 
   useEffect(() => {
     if (!mayMatch) return

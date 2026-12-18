@@ -39,6 +39,13 @@ class CounterpartyProductsIn(BaseModel):
     product_ids: list[uuid.UUID] = Field(
         default_factory=list, description="Позиции, закреплённые за клиентом"
     )
+    expected_product_ids: list[uuid.UUID] | None = Field(
+        default=None,
+        description=(
+            "Список, который видел пользователь. Если на сервере он уже другой, "
+            "возвращаем 409 и не затираем чужие правки."
+        ),
+    )
 
 
 class CounterpartyOut(BaseModel):

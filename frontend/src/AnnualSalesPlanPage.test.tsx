@@ -320,4 +320,15 @@ describe('AnnualSalesPlanPage', () => {
       `/api/v1/annual-sales-plans/${YEAR}/positions.xlsx`,
     )
   })
+
+  it('реагирует на смену года в адресе', async () => {
+    mockApi({ '/annual-sales-plans': { body: annual() } })
+    const { rerender } = render(<AnnualSalesPlanPage user={COMMERCIAL} focus={[String(YEAR)]} />)
+    expect(await screen.findByTestId('annual-year')).toHaveTextContent(String(YEAR))
+
+    rerender(<AnnualSalesPlanPage user={COMMERCIAL} focus={[String(YEAR + 1)]} />)
+    await waitFor(() => {
+      expect(screen.getByTestId('annual-year')).toHaveTextContent(String(YEAR + 1))
+    })
+  })
 })

@@ -100,6 +100,23 @@ def test_unlinked_receipts_are_not_counted(
     assert Decimal(fact["fact_quantity"]) == Decimal("12.000")
 
 
+def test_new_link_requires_approved_purchase_plan(
+    client: TestClient, login, catalog: dict[str, Any]
+) -> None:
+    _make_annual(client, login, catalog)
+    plan = _create_plan(client, login)
+    saved = _save(client, plan["id"], [_item(catalog, quantity="30", price="500.00")])
+    assert saved.status_code == 200, saved.text
+    line = saved.json()["items"][0]
+
+    response = put_batch(
+        client,
+        _receipt("ИТ-1", plan_item_id=str(line["id"])),
+        expect=400,
+    )
+    assert "не утверждена" in response.json()["detail"]
+
+
 def test_link_requires_the_same_raw_material(
     client: TestClient, login, catalog: dict[str, Any]
 ) -> None:
@@ -291,7 +308,20 @@ def test_plan_edit_keeps_line_ids_and_blocks_structural_changes(
     plan = _create_plan(client, login)
     saved = _save(client, plan["id"], [_item(catalog, quantity="30")])
     item = saved.json()["items"][0]
+    # Привязать поступление можно только к утверждённому плану; затем его
+    # возвращают в работу, чтобы проверить сохранение id строк при правке.
+    login("purchase")
+    assert client.post(f"/api/v1/purchase-plans/{plan['id']}/submit").status_code == 200
+    login("executive")
+    assert client.post(f"/api/v1/purchase-plans/{plan['id']}/approve").status_code == 200
+    login("purchase")
     put_batch(client, _receipt("ИТ-1", plan_item_id=str(item["id"])))
+    login("executive")
+    reopened = client.post(
+        f"/api/v1/purchase-plans/{plan['id']}/reopen", json={"reason": "нужно поправить план"}
+    )
+    assert reopened.status_code == 200, reopened.text
+    login("purchase")
 
     # Сохранение с тем же id обновляет строку на месте — ссылка цела.
     updated = _save(client, plan["id"], [{**_item(catalog, quantity="40"), "id": item["id"]}])

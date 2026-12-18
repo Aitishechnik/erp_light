@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect, useState } from 'react'
+import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
 import {
   ApiError,
   approveMonthlyPlan,
@@ -68,10 +68,13 @@ export function MonthlyPlanTab({
   user,
   year,
   managers,
+  onDirtyChange,
 }: {
   user: SessionUser
   year: number
   managers: SessionUser[]
+  /** Родителю нужно знать о несохранённых правках, чтобы не сменить год молча. */
+  onDirtyChange?: (dirty: boolean) => void
 }) {
   const isManager = scopeFor(user, 'monthly_plan', 'view') === 'own'
   const mayEditClientProducts = can(user, 'directories', 'edit')
@@ -95,6 +98,23 @@ export function MonthlyPlanTab({
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
+  const [dirty, setDirty] = useState(false)
+  const onDirtyChangeRef = useRef(onDirtyChange)
+  onDirtyChangeRef.current = onDirtyChange
+  const markDirty = useCallback(() => {
+    setDirty(true)
+    onDirtyChangeRef.current?.(true)
+  }, [])
+  const clearDirty = useCallback(() => {
+    setDirty(false)
+    onDirtyChangeRef.current?.(false)
+  }, [])
+
+  useEffect(() => {
+    return () => {
+      onDirtyChangeRef.current?.(false)
+    }
+  }, [])
 
   useEffect(() => {
     setManagerList(managers)
@@ -162,11 +182,13 @@ export function MonthlyPlanTab({
         if (cancelled) return
         setPlan(loaded)
         setDrafts(draftsFrom(loaded))
+        clearDirty()
       })
       .catch((err: unknown) => {
         if (cancelled) return
         setPlan(null)
         setDrafts({})
+        clearDirty()
         if (err instanceof ApiError && err.status === 409) {
           setNotice(errorMessage(err))
         } else {
@@ -186,7 +208,7 @@ export function MonthlyPlanTab({
     return () => {
       cancelled = true
     }
-  }, [year, month, managerId])
+  }, [year, month, managerId, clearDirty])
 
   const editable = plan?.can_edit === true && !busy
   const annualByKey = new Map<string, string>()
@@ -247,6 +269,7 @@ export function MonthlyPlanTab({
       ...current,
       [key]: { ...(current[key] ?? { quantity: '', reason: '' }), ...patch },
     }))
+    markDirty()
   }
 
   const selectAddClient = (clientId: string) => {
@@ -262,11 +285,12 @@ export function MonthlyPlanTab({
       return
     }
     setDrafts((current) => ({ ...current, [key]: { quantity: '', reason: '' } }))
+    markDirty()
     setAddProduct('')
   }
 
-  const save = async () => {
-    if (!plan) return
+  const save = async (): Promise<boolean> => {
+    if (!plan) return false
     setError(null)
     const payload: MonthlyPlanItemIn[] = []
     for (const [key, draft] of Object.entries(drafts)) {
@@ -277,7 +301,7 @@ export function MonthlyPlanTab({
       if (!exists && raw === '') continue
       if (!QTY_PATTERN.test(quantity)) {
         setError(`Количество «${draft.quantity}» — не число`)
-        return
+        return false
       }
       const quantityNumber = Number(quantity)
       const changed = quantityNumber !== annualOf(key)
@@ -285,7 +309,7 @@ export function MonthlyPlanTab({
         setError(
           `Укажите причину: «${clientName(clientId)}», ${productName(productId)} — цифра ниже годового плана`,
         )
-        return
+        return false
       }
       payload.push({
         client_id: clientId,
@@ -299,14 +323,35 @@ export function MonthlyPlanTab({
       const saved = await saveMonthlyPlan(year, month, payload, plan.manager_id)
       setPlan(saved)
       setDrafts(draftsFrom(saved))
+      clearDirty()
       setNotice('План месяца сохранён')
       const rows = await fetchMonthlyPlanHistory(year, month, plan.manager_id)
       setHistory(rows)
+      return true
     } catch (err) {
       setError(errorMessage(err))
+      return false
     } finally {
       setBusy(false)
     }
+  }
+
+  /** Сохранить правки перед сменой контекста; при ошибке оставить всё как есть. */
+  const flushBeforeSwitch = async (): Promise<boolean> => {
+    if (!dirty) return true
+    return save()
+  }
+
+  const switchMonth = async (next: number) => {
+    if (next === month) return
+    if (!(await flushBeforeSwitch())) return
+    setMonth(next)
+  }
+
+  const switchManager = async (next: string) => {
+    if (next === managerId) return
+    if (!(await flushBeforeSwitch())) return
+    setManagerId(next)
   }
 
   const approve = async () => {
@@ -317,6 +362,7 @@ export function MonthlyPlanTab({
       const saved = await approveMonthlyPlan(year, month, plan.manager_id)
       setPlan(saved)
       setDrafts(draftsFrom(saved))
+      clearDirty()
       setNotice('План месяца утверждён')
       const rows = await fetchMonthlyPlanHistory(year, month, plan.manager_id)
       setHistory(rows)
@@ -348,7 +394,8 @@ export function MonthlyPlanTab({
           <select
             aria-label="Менеджер месяца"
             value={managerId}
-            onChange={(event) => setManagerId(event.target.value)}
+            disabled={busy}
+            onChange={(event) => void switchManager(event.target.value)}
           >
             {managerList.map((row) => (
               <option key={row.id} value={row.id}>
@@ -362,7 +409,8 @@ export function MonthlyPlanTab({
           <select
             aria-label="Месяц плана"
             value={month}
-            onChange={(event) => setMonth(Number(event.target.value))}
+            disabled={busy}
+            onChange={(event) => void switchMonth(Number(event.target.value))}
           >
             {MONTH_TITLES.map((title, index) => (
               <option key={title} value={index + 1}>

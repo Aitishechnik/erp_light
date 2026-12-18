@@ -14,6 +14,7 @@ import uuid
 from datetime import UTC, datetime
 
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
 from app.models.auth import User
@@ -27,7 +28,7 @@ from app.models.planning import (
     SalesPlanCorrectionItem,
     SalesPlanItem,
 )
-from app.permissions import can, scope_for
+from app.permissions import can_access
 from app.schemas.planning import (
     SalesPlanCorrectionCreate,
     SalesPlanCorrectionItemIn,
@@ -99,23 +100,31 @@ def _require_correction(db: Session, correction_id: uuid.UUID) -> SalesPlanCorre
     return correction
 
 
+def _lock_plan(db: Session, plan_id: uuid.UUID) -> None:
+    db.execute(select(SalesPlan.id).where(SalesPlan.id == plan_id).with_for_update()).first()
+
+
+def _lock_correction(db: Session, correction_id: uuid.UUID) -> None:
+    db.execute(
+        select(SalesPlanCorrection.id)
+        .where(SalesPlanCorrection.id == correction_id)
+        .with_for_update()
+    ).first()
+
+
 def _check_can_propose(user: User, plan: SalesPlan) -> None:
     """Корректировку предлагает тот, кому разрешён блок и чей это план."""
-    if not can(user, "corrections", "propose"):
-        raise CorrectionError("Предлагать корректировку вам недоступно", status_code=403)
-    if scope_for(user, "corrections", "propose") == "own" and plan.manager_id != user.id:
+    if not can_access(user, "corrections", "propose", plan.manager_id):
         raise CorrectionError("Это план другого менеджера", status_code=403)
 
 
-def _check_commercial(user: User) -> None:
-    if not can(user, "corrections", "approve"):
+def _check_commercial(user: User, plan: SalesPlan) -> None:
+    if not can_access(user, "corrections", "approve", plan.manager_id):
         raise CorrectionError("Утверждать корректировку вам недоступно", status_code=403)
 
 
 def _check_view(user: User, plan: SalesPlan) -> None:
-    if not can(user, "corrections", "view"):
-        raise CorrectionError("Корректировка вам не видна", status_code=403)
-    if scope_for(user, "corrections", "view") == "own" and plan.manager_id != user.id:
+    if not can_access(user, "corrections", "view", plan.manager_id):
         raise CorrectionError("Корректировка вам не видна", status_code=403)
 
 
@@ -235,6 +244,7 @@ def _serialize(db: Session, correction: SalesPlanCorrection) -> SalesPlanCorrect
 
 
 def create(db: Session, user: User, payload: SalesPlanCorrectionCreate) -> SalesPlanCorrectionOut:
+    _lock_plan(db, payload.plan_id)
     plan = _require_plan(db, payload.plan_id)
     _check_can_propose(user, plan)
     if plan.status != "approved":
@@ -275,7 +285,11 @@ def create(db: Session, user: User, payload: SalesPlanCorrectionCreate) -> Sales
                 notes=item.notes,
             )
         )
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise CorrectionError("По плану уже есть открытая корректировка", status_code=409) from exc
     return _serialize(db, _require_correction(db, correction.id))
 
 
@@ -285,6 +299,7 @@ def update_items(
     correction_id: uuid.UUID,
     items: list[SalesPlanCorrectionItemIn],
 ) -> SalesPlanCorrectionOut:
+    _lock_correction(db, correction_id)
     correction = _require_correction(db, correction_id)
     plan = correction.plan
     _check_can_propose(user, plan)
@@ -396,6 +411,9 @@ def update_items(
 
 def submit(db: Session, user: User, correction_id: uuid.UUID) -> SalesPlanCorrectionOut:
     correction = _require_correction(db, correction_id)
+    _lock_plan(db, correction.plan_id)
+    _lock_correction(db, correction_id)
+    correction = _require_correction(db, correction_id)
     plan = correction.plan
     _check_can_propose(user, plan)
     if correction.status != "draft":
@@ -428,9 +446,12 @@ def submit(db: Session, user: User, correction_id: uuid.UUID) -> SalesPlanCorrec
 
 
 def approve(db: Session, user: User, correction_id: uuid.UUID) -> SalesPlanCorrectionOut:
-    _check_commercial(user)
+    correction = _require_correction(db, correction_id)
+    _lock_plan(db, correction.plan_id)
+    _lock_correction(db, correction_id)
     correction = _require_correction(db, correction_id)
     plan = correction.plan
+    _check_commercial(user, plan)
     if correction.status != "on_review":
         raise CorrectionError("Утвердить можно только корректировку на проверке", status_code=409)
     if plan.status != "approved":
@@ -525,8 +546,11 @@ def approve(db: Session, user: User, correction_id: uuid.UUID) -> SalesPlanCorre
 def reject(
     db: Session, user: User, correction_id: uuid.UUID, reason: str
 ) -> SalesPlanCorrectionOut:
-    _check_commercial(user)
     correction = _require_correction(db, correction_id)
+    _lock_plan(db, correction.plan_id)
+    _lock_correction(db, correction_id)
+    correction = _require_correction(db, correction_id)
+    _check_commercial(user, correction.plan)
     if correction.status != "on_review":
         raise CorrectionError("Отклонить можно только корректировку на проверке", status_code=409)
     plan = correction.plan
@@ -554,6 +578,9 @@ def reject(
 
 
 def delete_correction(db: Session, user: User, correction_id: uuid.UUID) -> None:
+    correction = _require_correction(db, correction_id)
+    _lock_plan(db, correction.plan_id)
+    _lock_correction(db, correction_id)
     correction = _require_correction(db, correction_id)
     _check_can_propose(user, correction.plan)
     if correction.status != "draft":

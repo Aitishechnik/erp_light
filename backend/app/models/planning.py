@@ -14,8 +14,10 @@ from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import (
     JSON,
+    CheckConstraint,
     DateTime,
     ForeignKey,
+    Index,
     Integer,
     Numeric,
     String,
@@ -23,6 +25,7 @@ from sqlalchemy import (
     UniqueConstraint,
     Uuid,
     func,
+    text,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -49,7 +52,13 @@ class SalesPlan(Base):
     """Годовой план продаж одного менеджера (один план на год и менеджера)."""
 
     __tablename__ = "sales_plans"
-    __table_args__ = (UniqueConstraint("year", "manager_id", name="sales_plan_year_manager"),)
+    __table_args__ = (
+        UniqueConstraint("year", "manager_id", name="sales_plan_year_manager"),
+        CheckConstraint(
+            "status IN ('draft', 'filling', 'on_review', 'approved')",
+            name="sales_plan_status",
+        ),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
     year: Mapped[int] = mapped_column(Integer, nullable=False, index=True)
@@ -92,6 +101,8 @@ class SalesPlanItem(Base):
             "month",
             name="sales_plan_item_client_product_month",
         ),
+        CheckConstraint("month >= 1 AND month <= 12", name="sales_plan_item_month"),
+        CheckConstraint("quantity >= 0", name="sales_plan_item_quantity_nonnegative"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
@@ -138,7 +149,12 @@ class PurchasePlan(Base):
     """
 
     __tablename__ = "purchase_plans"
-    __table_args__ = (UniqueConstraint("year", name="purchase_plan_year"),)
+    __table_args__ = (
+        UniqueConstraint("year", name="purchase_plan_year"),
+        CheckConstraint(
+            "status IN ('draft', 'on_review', 'approved')", name="purchase_plan_status"
+        ),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
     year: Mapped[int] = mapped_column(Integer, nullable=False, index=True)
@@ -203,6 +219,14 @@ class PurchasePlanItem(Base):
     """
 
     __tablename__ = "purchase_plan_items"
+    __table_args__ = (
+        CheckConstraint("quantity > 0", name="purchase_plan_item_quantity_positive"),
+        CheckConstraint("norm IS NULL OR norm > 0", name="purchase_plan_item_norm_positive"),
+        CheckConstraint(
+            "price_rub IS NULL OR price_rub >= 0", name="purchase_plan_item_price_nonnegative"
+        ),
+        CheckConstraint("delivery_days > 0", name="purchase_plan_item_delivery_days_positive"),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
     plan_id: Mapped[uuid.UUID] = mapped_column(
@@ -301,6 +325,12 @@ class SalesPlanApproval(Base):
     """
 
     __tablename__ = "sales_plan_approvals"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('draft', 'on_review', 'approved', 'revision')",
+            name="sales_plan_approval_status",
+        ),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
     year: Mapped[int] = mapped_column(Integer, nullable=False, unique=True, index=True)
@@ -346,6 +376,20 @@ class SalesPlanCorrection(Base):
     """
 
     __tablename__ = "sales_plan_corrections"
+    __table_args__ = (
+        # Один открытый черновик/проверка на план: приложение проверяет это
+        # запросом, но два одновременных POST проходят проверку вместе.
+        Index(
+            "sales_plan_correction_one_open",
+            "plan_id",
+            unique=True,
+            postgresql_where=text("status IN ('draft', 'on_review')"),
+        ),
+        CheckConstraint(
+            "status IN ('draft', 'on_review', 'approved', 'rejected')",
+            name="sales_plan_correction_status",
+        ),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
     plan_id: Mapped[uuid.UUID] = mapped_column(
@@ -389,6 +433,8 @@ class SalesPlanCorrectionItem(Base):
             "month",
             name="sales_plan_correction_item_client_product_month",
         ),
+        CheckConstraint("month >= 1 AND month <= 12", name="sales_plan_correction_item_month"),
+        CheckConstraint("quantity >= 0", name="sales_plan_correction_item_quantity_nonnegative"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)

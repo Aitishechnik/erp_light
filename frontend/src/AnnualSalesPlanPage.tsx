@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   type AnnualSalesPlan,
   type AnnualSalesPlanItem,
@@ -65,6 +65,7 @@ export function AnnualSalesPlanPage({ user, focus }: { user: SessionUser; focus?
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [saved, setSaved] = useState<string | null>(null)
+  const appliedFocusRef = useRef<string | null>(null)
 
   const maySubmit = can(user, 'annual_plan', 'submit')
   const mayApprove = can(user, 'annual_plan', 'approve')
@@ -80,6 +81,17 @@ export function AnnualSalesPlanPage({ user, focus }: { user: SessionUser; focus?
   useEffect(() => {
     void reload()
   }, [reload])
+
+  // Год по ссылке из журнала может прийти уже после открытия страницы.
+  useEffect(() => {
+    if (!focus || focus.length === 0) return
+    const key = focus.join('/')
+    if (appliedFocusRef.current === key) return
+    appliedFocusRef.current = key
+    const next = Number(focus[0])
+    if (!Number.isFinite(next) || next === year) return
+    setYear(next)
+  }, [focus, year])
 
   const run = async (action: () => Promise<unknown>, message: string) => {
     setBusy(true)

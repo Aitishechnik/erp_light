@@ -195,15 +195,19 @@ def _renumber(task: Task) -> None:
         step.position = index
 
 
-def _load(db: Session, task_id: uuid.UUID) -> Task:
-    task = db.execute(
+def _load(db: Session, task_id: uuid.UUID, *, lock: bool = False) -> Task:
+    statement = (
         select(Task)
         .where(Task.id == task_id)
         .options(selectinload(Task.steps))
         .options(selectinload(Task.reports).selectinload(TaskReport.files))
         .options(selectinload(Task.dependencies).joinedload(TaskDependency.depends_on))
         .options(selectinload(Task.dependencies).joinedload(TaskDependency.step))
-    ).scalar_one_or_none()
+        .execution_options(populate_existing=True)
+    )
+    if lock:
+        statement = statement.with_for_update(of=Task)
+    task = db.execute(statement).scalar_one_or_none()
     if task is None:
         raise TaskError("Задача не найдена", status_code=404)
     return task
@@ -242,7 +246,10 @@ def _last_report(task: Task) -> TaskLastReportOut | None:
     )
 
 
-def _overdue(task: Task, due: date) -> tuple[bool, int]:
+def _overdue(task: Task, due: date, *, blocked: bool = False) -> tuple[bool, int]:
+    if blocked:
+        # Контракт: задача, ждущая мастер, не просрочена — её срок ещё не наступил.
+        return False, 0
     if task.status in CLOSED_TASK_STATUSES:
         return False, 0
     today = _today()
@@ -498,7 +505,7 @@ def _progress(task: Task) -> int:
 def _base(task: Task) -> dict[str, Any]:
     blocked_by = _blocked_by(task)
     start_date, due_date, shift = _effective_dates(task, bool(blocked_by))
-    is_overdue, days = _overdue(task, due_date)
+    is_overdue, days = _overdue(task, due_date, blocked=bool(blocked_by))
     reports = _reports(task)
     today = _today()
     closed = task.status in CLOSED_TASK_STATUSES
@@ -516,7 +523,7 @@ def _base(task: Task) -> dict[str, Any]:
                 has_report=has_report,
                 needs_report=not has_report
                 and not step.is_done
-                and step.due_date < today
+                and step.due_date + timedelta(days=shift) < today
                 and not closed,
             )
         )
@@ -653,6 +660,8 @@ def list_tasks(
     date_to: date | None = None,
 ) -> list[TaskOut]:
     """Директора видят все задачи отдела, остальные — только свои."""
+    if not can(user, "tasks", "view"):
+        raise TaskError("Задачи вам недоступны", status_code=403)
     statement = (
         select(Task)
         .options(selectinload(Task.steps))
@@ -1160,14 +1169,8 @@ def delete_dependency(
 
 def add_report(db: Session, user: User, task_id: uuid.UUID, payload: TaskReportIn) -> TaskDetailOut:
     """Отчёт присылает исполнитель: промежуточный закрывает этап, финальный — задачу."""
-    task = _load(db, task_id)
+    task = _load(db, task_id, lock=True)
     _require_view(user, task)
-    # Держим задачу до коммита: иначе удаление успеет проскочить между проверкой и вставкой.
-    if (
-        db.execute(select(Task.id).where(Task.id == task.id).with_for_update()).scalar_one_or_none()
-        is None
-    ):
-        raise TaskError("Задача не найдена", status_code=404)
     if user.id != task.assignee_id:
         raise TaskError("Отчёт по задаче присылает исполнитель", status_code=403)
     blocked = _blocked_by(task)
@@ -1274,10 +1277,12 @@ def upload_report_file(
     upload: UploadFile,
 ) -> TaskReportFileOut:
     """Прикрепить файл к отчёту: проверяем права, размер, тип и количество."""
-    task = _load(db, task_id)
+    task = _load(db, task_id, lock=True)
     _require_view(user, task)
     if user.id not in (task.assignee_id, task.created_by_id) and not can(user, "tasks", "manage"):
         raise TaskError("Приложить файл может исполнитель или постановщик", status_code=403)
+    if task.status in CLOSED_TASK_STATUSES:
+        raise TaskError("Задача закрыта — сначала верните её в работу", status_code=409)
     locked_id = db.execute(
         select(TaskReport.id).where(TaskReport.id == report_id).with_for_update()
     ).scalar_one_or_none()
