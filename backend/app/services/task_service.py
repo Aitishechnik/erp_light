@@ -1167,8 +1167,21 @@ def delete_dependency(
     return _to_detail(_load(db, task_id), user)
 
 
-def add_report(db: Session, user: User, task_id: uuid.UUID, payload: TaskReportIn) -> TaskDetailOut:
-    """Отчёт присылает исполнитель: промежуточный закрывает этап, финальный — задачу."""
+def add_report(
+    db: Session,
+    user: User,
+    task_id: uuid.UUID,
+    payload: TaskReportIn,
+    *,
+    uploads: list[UploadFile] | None = None,
+) -> TaskDetailOut:
+    """Отчёт присылает исполнитель: промежуточный закрывает этап, финальный — задачу.
+
+    Вложения можно передать сразу с отчётом атомарно: отчёт и файлы создаются
+    одной транзакцией, поэтому финальный отчёт успевает сохранить файлы до
+    закрытия задачи. Обычная загрузка файла в отчёт уже закрытой задачи
+    по-прежнему запрещена (см. ``upload_report_file``).
+    """
     task = _load(db, task_id, lock=True)
     _require_view(user, task)
     if user.id != task.assignee_id:
@@ -1192,6 +1205,12 @@ def add_report(db: Session, user: User, task_id: uuid.UUID, payload: TaskReportI
         db.refresh(step)
         if step.is_done or _step_reported(task, step):
             raise TaskError("Этап уже закрыт отчётом", status_code=409)
+
+    prepared_uploads: list[tuple[str, str, bytes, str]] = []
+    if uploads:
+        if len(uploads) > FILES_PER_REPORT:
+            raise TaskError(f"К отчёту можно приложить не больше {FILES_PER_REPORT} файлов")
+        prepared_uploads = [_validated_report_upload(upload) for upload in uploads]
 
     if payload.kind == "final":
         open_steps = [row for row in task.steps if not row.is_done]
@@ -1221,44 +1240,64 @@ def add_report(db: Session, user: User, task_id: uuid.UUID, payload: TaskReportI
             task.progress = payload.progress
         if task.status in ("new", "postponed"):
             task.status = "in_progress"
-    task.updated_at = _now()
-    task.reports.append(report)
-    try:
-        db.flush()
-    except IntegrityError as exc:
-        db.rollback()
-        raise TaskError("Этап уже закрыт отчётом", status_code=409) from exc
-    _unfreeze_dependents(db, user, task)
 
-    creator = task.created_by
-    if payload.kind == "final":
-        summary = f"Задача «{task.title}» выполнена — финальный отчёт"
-        _record(
-            db,
-            user,
-            "task.done",
-            task,
-            summary,
-            audience=_audience(creator, roles=(ROLE_EXECUTIVE_DIRECTOR,)),
-        )
-    else:
-        if step is not None:
-            summary = (
-                f"Этап «{step.title}» задачи «{task.title}» закрыт — "
-                f"промежуточный отчёт, готовность {payload.progress} %"
+    written_paths: list[Path] = []
+    try:
+        for name, extension, content, content_type in prepared_uploads:
+            stored_name, path = _write_report_file(task.id, extension, content)
+            written_paths.append(path)
+            report.files.append(
+                TaskReportFile(
+                    task_id=task.id,
+                    original_name=name[:255],
+                    stored_name=stored_name,
+                    size_bytes=len(content),
+                    content_type=content_type,
+                    uploaded_by_id=user.id,
+                )
+            )
+        task.updated_at = _now()
+        task.reports.append(report)
+        try:
+            db.flush()
+        except IntegrityError as exc:
+            raise TaskError("Этап уже закрыт отчётом", status_code=409) from exc
+        _unfreeze_dependents(db, user, task)
+
+        creator = task.created_by
+        if payload.kind == "final":
+            summary = f"Задача «{task.title}» выполнена — финальный отчёт"
+            _record(
+                db,
+                user,
+                "task.done",
+                task,
+                summary,
+                audience=_audience(creator, roles=(ROLE_EXECUTIVE_DIRECTOR,)),
             )
         else:
-            summary = f"Отчёт по задаче «{task.title}»: готовность {payload.progress} %"
-        _record(
-            db,
-            user,
-            "task.report_added",
-            task,
-            summary,
-            audience=_audience(creator),
-            payload={"progress": payload.progress, "step_id": str(step.id) if step else None},
-        )
-    db.commit()
+            if step is not None:
+                summary = (
+                    f"Этап «{step.title}» задачи «{task.title}» закрыт — "
+                    f"промежуточный отчёт, готовность {payload.progress} %"
+                )
+            else:
+                summary = f"Отчёт по задаче «{task.title}»: готовность {payload.progress} %"
+            _record(
+                db,
+                user,
+                "task.report_added",
+                task,
+                summary,
+                audience=_audience(creator),
+                payload={"progress": payload.progress, "step_id": str(step.id) if step else None},
+            )
+        db.commit()
+    except Exception:
+        db.rollback()
+        for path in written_paths:
+            path.unlink(missing_ok=True)
+        raise
     return _to_detail(_load(db, task_id), user)
 
 
@@ -1267,6 +1306,37 @@ def _report_of(task: Task, report_id: uuid.UUID) -> TaskReport:
         if report.id == report_id:
             return report
     raise TaskError("Отчёт не найден", status_code=404)
+
+
+def _validated_report_upload(upload: UploadFile) -> tuple[str, str, bytes, str]:
+    """Проверить файл отчёта и вернуть имя, расширение, содержимое и content-type."""
+    name = Path(upload.filename or "файл").name
+    extension = Path(name).suffix.lower()
+    if extension not in FILE_EXTENSIONS:
+        raise TaskError(
+            "Такой файл приложить нельзя: pdf, xlsx, docx, картинки или zip",
+            status_code=415,
+        )
+    content = upload.file.read(FILE_MAX_BYTES + 1)
+    if len(content) > FILE_MAX_BYTES:
+        raise TaskError("Файл больше 10 МБ", status_code=413)
+    if not content:
+        raise TaskError("Файл пустой", status_code=422)
+    return name, extension, content, upload.content_type or "application/octet-stream"
+
+
+def _write_report_file(task_id: uuid.UUID, extension: str, content: bytes) -> tuple[str, Path]:
+    """Записать файл отчёта на диск и вернуть сохранённое имя и путь."""
+    folder = ATTACHMENTS_DIR / str(task_id)
+    folder.mkdir(parents=True, exist_ok=True)
+    stored_name = f"{uuid.uuid4().hex}{extension}"
+    path = folder / stored_name
+    try:
+        path.write_bytes(content)
+    except Exception:
+        path.unlink(missing_ok=True)
+        raise
+    return stored_name, path
 
 
 def upload_report_file(
@@ -1296,28 +1366,14 @@ def upload_report_file(
     ).scalar_one()
     if files_count >= FILES_PER_REPORT:
         raise TaskError(f"К отчёту можно приложить не больше {FILES_PER_REPORT} файлов")
-    name = Path(upload.filename or "файл").name
-    extension = Path(name).suffix.lower()
-    if extension not in FILE_EXTENSIONS:
-        raise TaskError(
-            "Такой файл приложить нельзя: pdf, xlsx, docx, картинки или zip",
-            status_code=415,
-        )
-    content = upload.file.read(FILE_MAX_BYTES + 1)
-    if len(content) > FILE_MAX_BYTES:
-        raise TaskError("Файл больше 10 МБ", status_code=413)
-    if not content:
-        raise TaskError("Файл пустой", status_code=422)
-    folder = ATTACHMENTS_DIR / str(task.id)
-    folder.mkdir(parents=True, exist_ok=True)
-    stored_name = f"{uuid.uuid4().hex}{extension}"
-    (folder / stored_name).write_bytes(content)
+    name, extension, content, content_type = _validated_report_upload(upload)
+    stored_name, _path = _write_report_file(task.id, extension, content)
     record = TaskReportFile(
         task_id=task.id,
         original_name=name[:255],
         stored_name=stored_name,
         size_bytes=len(content),
-        content_type=upload.content_type or "application/octet-stream",
+        content_type=content_type,
         uploaded_by_id=user.id,
     )
     report.files.append(record)

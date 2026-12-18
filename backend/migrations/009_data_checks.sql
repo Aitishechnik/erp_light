@@ -1,111 +1,111 @@
--- Точечные CHECK-ограничения: приложение уже проверяет эти значения, но база
--- до сих пор принимала что угодно. NOT VALID не сканирует исторические строки
--- при обновлении, но сразу защищает новые записи. Для существующих данных
--- проверки можно включить отдельно после аудита.
+-- Точечные CHECK-ограничения.
+--
+-- На чистой установке Base.metadata.create_all уже создал эти ограничения,
+-- поэтому ADD CONSTRAINT должен быть условным. NOT VALID не сканирует
+-- исторические строки, но сразу защищает новые записи; 010 проверяет данные
+-- и переводит ограничения в VALID.
 
-alter table batch_items
-    add constraint ck_batch_items_batch_item_quantity_positive check (quantity > 0) not valid,
-    add constraint ck_batch_items_batch_item_price_nonnegative check (unit_price_currency >= 0) not valid,
-    add constraint ck_batch_items_batch_item_duty_percent check (duty_percent >= 0 and duty_percent <= 100) not valid,
-    add constraint ck_batch_items_batch_item_vat_percent check (vat_percent >= 0 and vat_percent <= 100) not valid,
-    add constraint ck_batch_items_batch_item_risk_nonnegative check (risk_unit_currency >= 0) not valid,
-    add constraint ck_batch_items_batch_item_duty_fixed check (duty_fixed_rub is null or duty_fixed_rub >= 0) not valid,
-    add constraint ck_batch_items_batch_item_vat_fixed check (vat_fixed_rub is null or vat_fixed_rub >= 0) not valid;
+DO $checks$
+DECLARE
+    item record;
+BEGIN
+    -- create_all укорачивает слишком длинные имена CHECK с hash-суффиксом,
+    -- а SQL-миграции используют каноническое имя PG (до 63 байт). После
+    -- create_all приводим четыре имени к единому виду, чтобы ADD ниже был no-op.
+    FOR item IN
+        SELECT * FROM (VALUES
+            ('monthly_sales_plan_items',
+             'ck_monthly_sales_plan_items_monthly_plan_item_annual_qu_af02',
+             'ck_monthly_sales_plan_items_monthly_plan_item_annual_quantity_n'),
+            ('monthly_sales_plan_items',
+             'ck_monthly_sales_plan_items_monthly_plan_item_quantity__c7e7',
+             'ck_monthly_sales_plan_items_monthly_plan_item_quantity_nonnegat'),
+            ('purchase_plan_items',
+             'ck_purchase_plan_items_purchase_plan_item_delivery_days_0767',
+             'ck_purchase_plan_items_purchase_plan_item_delivery_days_positiv'),
+            ('sales_plan_correction_items',
+             'ck_sales_plan_correction_items_sales_plan_correction_it_8d06',
+             'ck_sales_plan_correction_items_sales_plan_correction_item_quant')
+        ) AS names(tbl, create_all_name, canonical_name)
+    LOOP
+        IF EXISTS (SELECT 1 FROM pg_constraint con
+                   WHERE con.conrelid = item.tbl::regclass
+                     AND con.contype = 'c'
+                     AND con.conname = item.create_all_name)
+           AND NOT EXISTS (SELECT 1 FROM pg_constraint con
+                           WHERE con.conrelid = item.tbl::regclass
+                             AND con.contype = 'c'
+                             AND con.conname = item.canonical_name) THEN
+            EXECUTE 'ALTER TABLE ' || quote_ident(item.tbl)
+                    || ' RENAME CONSTRAINT ' || quote_ident(item.create_all_name)
+                    || ' TO ' || quote_ident(item.canonical_name);
+        END IF;
+    END LOOP;
 
-alter table batch_expenses
-    add constraint ck_batch_expenses_batch_expense_amount_nonnegative check (amount_currency >= 0) not valid;
-
-alter table batch_payments
-    add constraint ck_batch_payments_batch_payment_amount_positive check (amount_currency > 0) not valid,
-    add constraint ck_batch_payments_batch_payment_rate_positive check (exchange_rate > 0) not valid,
-    add constraint ck_batch_payments_batch_payment_category check (category in ('invoice', 'risk')) not valid;
-
-alter table batches
-    add constraint ck_batches_batch_current_rate_positive check (current_exchange_rate is null or current_exchange_rate > 0) not valid,
-    add constraint ck_batches_batch_customs_rate_positive check (customs_rate is null or customs_rate > 0) not valid;
-
-alter table stock_snapshots
-    add constraint ck_stock_snapshots_stock_snapshot_quantity_nonnegative check (quantity >= 0) not valid;
-
-alter table import_sessions
-    add constraint ck_import_sessions_import_month check (month is null or (month >= 1 and month <= 12)) not valid,
-    add constraint ck_import_sessions_import_rows_total_nonnegative check (rows_total >= 0) not valid,
-    add constraint ck_import_sessions_import_rows_created_nonnegative check (rows_created >= 0) not valid,
-    add constraint ck_import_sessions_import_rows_updated_nonnegative check (rows_updated >= 0) not valid,
-    add constraint ck_import_sessions_import_rows_skipped_nonnegative check (rows_skipped >= 0) not valid,
-    add constraint ck_import_sessions_import_rows_failed_nonnegative check (rows_failed >= 0) not valid;
-
-alter table sales_facts
-    add constraint ck_sales_facts_sales_fact_month check (month >= 1 and month <= 12) not valid;
-
-alter table sales_fact_unmatched
-    add constraint ck_sales_fact_unmatched_sales_fact_unmatched_month check (month >= 1 and month <= 12) not valid;
-
-alter table deviation_reasons
-    add constraint ck_deviation_reasons_deviation_reason_month check (month >= 1 and month <= 12) not valid;
-
-alter table month_results
-    add constraint ck_month_results_month_result_month check (month >= 1 and month <= 12) not valid,
-    add constraint ck_month_results_month_result_version_nonnegative check (version >= 0) not valid;
-
-alter table month_result_snapshots
-    add constraint ck_month_result_snapshots_month_snapshot_version_nonnegative check (version >= 0) not valid;
-
-alter table month_transfer_links
-    add constraint ck_month_transfer_links_month_transfer_link_target_month check (target_month >= 1 and target_month <= 12) not valid;
-
-alter table monthly_sales_plans
-    add constraint ck_monthly_sales_plans_monthly_sales_plan_month check (month >= 1 and month <= 12) not valid,
-    add constraint ck_monthly_sales_plans_monthly_sales_plan_status check (status in ('draft', 'approved')) not valid;
-
-alter table monthly_sales_plan_items
-    add constraint ck_monthly_sales_plan_items_monthly_plan_item_quantity_nonnegative check (quantity >= 0) not valid,
-    add constraint ck_monthly_sales_plan_items_monthly_plan_item_annual_quantity_nonnegative check (annual_quantity >= 0) not valid;
-
-alter table sales_plans
-    add constraint ck_sales_plans_sales_plan_status check (status in ('draft', 'filling', 'on_review', 'approved')) not valid;
-
-alter table sales_plan_items
-    add constraint ck_sales_plan_items_sales_plan_item_month check (month >= 1 and month <= 12) not valid,
-    add constraint ck_sales_plan_items_sales_plan_item_quantity_nonnegative check (quantity >= 0) not valid;
-
-alter table purchase_plans
-    add constraint ck_purchase_plans_purchase_plan_status check (status in ('draft', 'on_review', 'approved')) not valid;
-
-alter table purchase_plan_items
-    add constraint ck_purchase_plan_items_purchase_plan_item_quantity_positive check (quantity > 0) not valid,
-    add constraint ck_purchase_plan_items_purchase_plan_item_norm_positive check (norm is null or norm > 0) not valid,
-    add constraint ck_purchase_plan_items_purchase_plan_item_price_nonnegative check (price_rub is null or price_rub >= 0) not valid,
-    add constraint ck_purchase_plan_items_purchase_plan_item_delivery_days_positive check (delivery_days > 0) not valid;
-
-alter table sales_plan_approvals
-    add constraint ck_sales_plan_approvals_sales_plan_approval_status check (status in ('draft', 'on_review', 'approved', 'revision')) not valid;
-
-alter table sales_plan_corrections
-    add constraint ck_sales_plan_corrections_sales_plan_correction_status check (status in ('draft', 'on_review', 'approved', 'rejected')) not valid;
-
-alter table sales_plan_correction_items
-    add constraint ck_sales_plan_correction_items_sales_plan_correction_item_month check (month >= 1 and month <= 12) not valid,
-    add constraint ck_sales_plan_correction_items_sales_plan_correction_item_quantity_nonnegative check (quantity >= 0) not valid;
-
-alter table tasks
-    add constraint ck_tasks_task_progress_range check (progress >= 0 and progress <= 100) not valid,
-    add constraint ck_tasks_task_priority check (priority in ('green', 'yellow', 'red')) not valid,
-    add constraint ck_tasks_task_status check (status in ('new', 'in_progress', 'postponed', 'done', 'cancelled')) not valid;
-
-alter table task_dependencies
-    add constraint ck_task_dependencies_task_dependency_not_self check (task_id <> depends_on_task_id) not valid;
-
-alter table task_reports
-    add constraint ck_task_reports_task_report_progress_range check (progress >= 0 and progress <= 100) not valid,
-    add constraint ck_task_reports_task_report_kind check (kind in ('interim', 'final')) not valid;
-
-alter table task_report_files
-    add constraint ck_task_report_files_task_report_file_size_nonnegative check (size_bytes >= 0) not valid;
-
-alter table users
-    add constraint ck_users_user_role check (role in ('sales_manager', 'sales_assistant', 'commercial_director', 'purchase_director', 'import_manager', 'executive_director', 'admin')) not valid;
-
-
-alter table role_permissions
-    add constraint ck_role_permissions_role_permission_scope check (scope in ('own', 'all')) not valid;
+    FOR item IN
+        SELECT * FROM (VALUES
+            ('batch_expenses', 'ck_batch_expenses_batch_expense_amount_nonnegative', $expr$amount_currency >= 0$expr$),
+            ('batch_items', 'ck_batch_items_batch_item_duty_fixed', $expr$duty_fixed_rub IS NULL OR duty_fixed_rub >= 0$expr$),
+            ('batch_items', 'ck_batch_items_batch_item_duty_percent', $expr$duty_percent >= 0 AND duty_percent <= 100$expr$),
+            ('batch_items', 'ck_batch_items_batch_item_price_nonnegative', $expr$unit_price_currency >= 0$expr$),
+            ('batch_items', 'ck_batch_items_batch_item_quantity_positive', $expr$quantity > 0$expr$),
+            ('batch_items', 'ck_batch_items_batch_item_risk_nonnegative', $expr$risk_unit_currency >= 0$expr$),
+            ('batch_items', 'ck_batch_items_batch_item_vat_fixed', $expr$vat_fixed_rub IS NULL OR vat_fixed_rub >= 0$expr$),
+            ('batch_items', 'ck_batch_items_batch_item_vat_percent', $expr$vat_percent >= 0 AND vat_percent <= 100$expr$),
+            ('batch_payments', 'ck_batch_payments_batch_payment_amount_positive', $expr$amount_currency > 0$expr$),
+            ('batch_payments', 'ck_batch_payments_batch_payment_category', $expr$category IN ('invoice', 'risk')$expr$),
+            ('batch_payments', 'ck_batch_payments_batch_payment_rate_positive', $expr$exchange_rate > 0$expr$),
+            ('batches', 'ck_batches_batch_current_rate_positive', $expr$current_exchange_rate IS NULL OR current_exchange_rate > 0$expr$),
+            ('batches', 'ck_batches_batch_customs_rate_positive', $expr$customs_rate IS NULL OR customs_rate > 0$expr$),
+            ('deviation_reasons', 'ck_deviation_reasons_deviation_reason_month', $expr$month >= 1 AND month <= 12$expr$),
+            ('import_sessions', 'ck_import_sessions_import_month', $expr$month IS NULL OR (month >= 1 AND month <= 12)$expr$),
+            ('import_sessions', 'ck_import_sessions_import_rows_created_nonnegative', $expr$rows_created >= 0$expr$),
+            ('import_sessions', 'ck_import_sessions_import_rows_failed_nonnegative', $expr$rows_failed >= 0$expr$),
+            ('import_sessions', 'ck_import_sessions_import_rows_skipped_nonnegative', $expr$rows_skipped >= 0$expr$),
+            ('import_sessions', 'ck_import_sessions_import_rows_total_nonnegative', $expr$rows_total >= 0$expr$),
+            ('import_sessions', 'ck_import_sessions_import_rows_updated_nonnegative', $expr$rows_updated >= 0$expr$),
+            ('month_result_snapshots', 'ck_month_result_snapshots_month_snapshot_version_nonnegative', $expr$version >= 0$expr$),
+            ('month_results', 'ck_month_results_month_result_month', $expr$month >= 1 AND month <= 12$expr$),
+            ('month_results', 'ck_month_results_month_result_version_nonnegative', $expr$version >= 0$expr$),
+            ('month_transfer_links', 'ck_month_transfer_links_month_transfer_link_target_month', $expr$target_month >= 1 AND target_month <= 12$expr$),
+            ('monthly_sales_plan_items', 'ck_monthly_sales_plan_items_monthly_plan_item_annual_quantity_n', $expr$annual_quantity >= 0$expr$),
+            ('monthly_sales_plan_items', 'ck_monthly_sales_plan_items_monthly_plan_item_quantity_nonnegat', $expr$quantity >= 0$expr$),
+            ('monthly_sales_plans', 'ck_monthly_sales_plans_monthly_sales_plan_month', $expr$month >= 1 AND month <= 12$expr$),
+            ('monthly_sales_plans', 'ck_monthly_sales_plans_monthly_sales_plan_status', $expr$status IN ('draft', 'approved')$expr$),
+            ('purchase_plan_items', 'ck_purchase_plan_items_purchase_plan_item_delivery_days_positiv', $expr$delivery_days > 0$expr$),
+            ('purchase_plan_items', 'ck_purchase_plan_items_purchase_plan_item_norm_positive', $expr$norm IS NULL OR norm > 0$expr$),
+            ('purchase_plan_items', 'ck_purchase_plan_items_purchase_plan_item_price_nonnegative', $expr$price_rub IS NULL OR price_rub >= 0$expr$),
+            ('purchase_plan_items', 'ck_purchase_plan_items_purchase_plan_item_quantity_positive', $expr$quantity > 0$expr$),
+            ('purchase_plans', 'ck_purchase_plans_purchase_plan_status', $expr$status IN ('draft', 'on_review', 'approved')$expr$),
+            ('role_permissions', 'ck_role_permissions_role_permission_scope', $expr$scope IN ('own', 'all')$expr$),
+            ('sales_fact_unmatched', 'ck_sales_fact_unmatched_sales_fact_unmatched_month', $expr$month >= 1 AND month <= 12$expr$),
+            ('sales_facts', 'ck_sales_facts_sales_fact_month', $expr$month >= 1 AND month <= 12$expr$),
+            ('sales_plan_approvals', 'ck_sales_plan_approvals_sales_plan_approval_status', $expr$status IN ('draft', 'on_review', 'approved', 'revision')$expr$),
+            ('sales_plan_correction_items', 'ck_sales_plan_correction_items_sales_plan_correction_item_month', $expr$month >= 1 AND month <= 12$expr$),
+            ('sales_plan_correction_items', 'ck_sales_plan_correction_items_sales_plan_correction_item_quant', $expr$quantity >= 0$expr$),
+            ('sales_plan_corrections', 'ck_sales_plan_corrections_sales_plan_correction_status', $expr$status IN ('draft', 'on_review', 'approved', 'rejected')$expr$),
+            ('sales_plan_items', 'ck_sales_plan_items_sales_plan_item_month', $expr$month >= 1 AND month <= 12$expr$),
+            ('sales_plan_items', 'ck_sales_plan_items_sales_plan_item_quantity_nonnegative', $expr$quantity >= 0$expr$),
+            ('sales_plans', 'ck_sales_plans_sales_plan_status', $expr$status IN ('draft', 'filling', 'on_review', 'approved')$expr$),
+            ('stock_snapshots', 'ck_stock_snapshots_stock_snapshot_quantity_nonnegative', $expr$quantity >= 0$expr$),
+            ('task_dependencies', 'ck_task_dependencies_task_dependency_not_self', $expr$task_id <> depends_on_task_id$expr$),
+            ('task_report_files', 'ck_task_report_files_task_report_file_size_nonnegative', $expr$size_bytes >= 0$expr$),
+            ('task_reports', 'ck_task_reports_task_report_kind', $expr$kind IN ('interim', 'final')$expr$),
+            ('task_reports', 'ck_task_reports_task_report_progress_range', $expr$progress >= 0 AND progress <= 100$expr$),
+            ('tasks', 'ck_tasks_task_priority', $expr$priority IN ('green', 'yellow', 'red')$expr$),
+            ('tasks', 'ck_tasks_task_progress_range', $expr$progress >= 0 AND progress <= 100$expr$),
+            ('tasks', 'ck_tasks_task_status', $expr$status IN ('new', 'in_progress', 'postponed', 'done', 'cancelled')$expr$),
+            ('users', 'ck_users_user_role', $expr$role IN ('sales_manager', 'sales_assistant', 'commercial_director', 'purchase_director', 'import_manager', 'executive_director', 'admin')$expr$)
+        ) AS checks(tbl, conname, expr)
+    LOOP
+        IF NOT EXISTS (SELECT 1 FROM pg_constraint con
+                       WHERE con.conrelid = item.tbl::regclass
+                         AND con.contype = 'c'
+                         AND con.conname = item.conname) THEN
+            EXECUTE 'ALTER TABLE ' || quote_ident(item.tbl)
+                    || ' ADD CONSTRAINT ' || quote_ident(item.conname)
+                    || ' CHECK (' || item.expr || ') NOT VALID';
+        END IF;
+    END LOOP;
+END
+$checks$;

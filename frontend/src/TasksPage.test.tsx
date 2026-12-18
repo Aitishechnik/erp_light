@@ -405,3 +405,97 @@ describe('TasksPage — зависимости', () => {
     expect(screen.getByText(/Задача ждёт завершения/)).toBeInTheDocument()
   })
 })
+
+describe('TasksPage — отчёт с файлами', () => {
+  it('финальный отчёт с файлом отправляется одним multipart-запросом и закрывает задачу', async () => {
+    const user = userEvent.setup()
+    const posts: Array<{
+      url: string
+      kind: string
+      text: string
+      progress: string
+      files: string[]
+    }> = []
+    let current: TaskDetail = { ...DETAIL, steps: [], reports: [] }
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === 'string' ? input : input.toString()
+        const method = (init?.method ?? 'GET').toUpperCase()
+        const json = (body: unknown) =>
+          new Response(JSON.stringify(body), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          })
+        if (url.endsWith('/api/v1/tasks/t1/reports/with-files') && method === 'POST') {
+          const form = init?.body as FormData
+          const files = form.getAll('files') as File[]
+          posts.push({
+            url,
+            kind: String(form.get('kind')),
+            text: String(form.get('text')),
+            progress: String(form.get('progress')),
+            files: files.map((file) => file.name),
+          })
+          const report = {
+            id: 'r-final',
+            kind: 'final' as const,
+            kind_title: 'Финальный',
+            step_id: null,
+            step_title: null,
+            progress: 100,
+            text: String(form.get('text')),
+            author_id: MANAGER.id,
+            author_name: MANAGER.full_name,
+            created_at: '2026-11-01T12:00:00Z',
+            files: files.map((file, index) => ({
+              id: `f-${index}`,
+              original_name: file.name,
+              size_bytes: file.size,
+              content_type: file.type,
+              uploaded_by_name: MANAGER.full_name,
+              created_at: '2026-11-01T12:00:00Z',
+            })),
+          }
+          current = {
+            ...current,
+            status: 'done',
+            status_title: 'Выполнена',
+            progress: 100,
+            reports_count: 1,
+            files_count: files.length,
+            reports: [report],
+          }
+          return json(current)
+        }
+        if (url.includes('/api/v1/tasks/t1/reports') && method === 'POST') {
+          return new Response(JSON.stringify({ detail: 'старый последовательный upload недопустим' }), {
+            status: 409,
+            headers: { 'Content-Type': 'application/json' },
+          })
+        }
+        if (url.endsWith('/api/v1/tasks/t1') && method === 'GET') return json(current)
+        if (url.includes('/api/v1/tasks') && method === 'GET') return json([TASK])
+        return new Response(JSON.stringify({ detail: 'нет мока' }), { status: 404 })
+      }),
+    )
+
+    render(<TasksPage user={MANAGER} focus={['t1']} />)
+
+    await user.selectOptions(await screen.findByLabelText('Вид отчёта'), 'final')
+    await user.type(screen.getByLabelText('Что сделано'), 'Итог с вложением')
+    const file = new File(['%PDF-1.4 final'], 'смета.pdf', { type: 'application/pdf' })
+    await user.upload(screen.getByLabelText(/Файлы/), file)
+    await user.click(screen.getByRole('button', { name: 'Закрыть задачу' }))
+
+    expect(await screen.findByText('Итог с вложением')).toBeInTheDocument()
+    expect(screen.getByText('смета.pdf')).toBeInTheDocument()
+    expect(screen.getByText('Задача закрыта: отчёты и файлы только читаются.')).toBeInTheDocument()
+    expect(posts).toHaveLength(1)
+    expect(posts[0]?.url).toMatch(/\/api\/v1\/tasks\/t1\/reports\/with-files$/)
+    expect(posts[0]?.kind).toBe('final')
+    expect(posts[0]?.text).toBe('Итог с вложением')
+    expect(posts[0]?.progress).toBe('100')
+    expect(posts[0]?.files).toEqual(['смета.pdf'])
+  })
+})

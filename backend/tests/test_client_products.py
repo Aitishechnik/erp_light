@@ -153,3 +153,178 @@ def test_future_counterparty_binding_moves_client_products(
     assert bound.status_code == 200, bound.text
     assigned = client.get(_url(target["id"])).json()
     assert [row["id"] for row in assigned] == [str(product.id)]
+
+
+def test_future_counterparty_binding_does_not_touch_closed_month(
+    client: TestClient,
+    login,
+    catalog: dict[str, Any],
+    db_session,
+    monkeypatch,
+) -> None:
+    from decimal import Decimal
+    from uuid import UUID
+
+    from sqlalchemy import select
+
+    from app.models.counterparties import Counterparty
+    from app.models.sales import MonthResult, SalesFact
+    from app.services import month_lock
+
+    login("sales")
+    future = client.post(
+        "/api/v1/future-counterparties",
+        json={"name": "Закрытый месяц Контрагент", "is_customer": True},
+    ).json()
+    source_id = UUID(future["id"])
+    db_session.add(
+        SalesFact(
+            year=2025,
+            month=1,
+            client_id=source_id,
+            product_id=catalog["fin"].id,
+            quantity=Decimal("10.000"),
+            amount_rub=Decimal("100.00"),
+        )
+    )
+    db_session.add(MonthResult(year=2025, month=1, status="closed", version=1))
+    db_session.commit()
+
+    locked: list[tuple[int, int]] = []
+    original_lock = month_lock.lock_month
+
+    def spy_lock(db, year: int, month: int) -> None:
+        locked.append((year, month))
+        original_lock(db, year, month)
+
+    monkeypatch.setattr(month_lock, "lock_month", spy_lock)
+    login("commercial")
+    blocked = client.post(
+        f"/api/v1/future-counterparties/{future['id']}/bind",
+        json={"counterparty_id": str(catalog["customer"].id)},
+    )
+    assert blocked.status_code == 409, blocked.text
+    assert "закрыт" in blocked.json()["detail"]
+    assert (2025, 1) in locked
+
+    db_session.expire_all()
+    source = db_session.get(Counterparty, source_id)
+    assert source is not None and source.is_future
+    fact = (
+        db_session.execute(select(SalesFact).where(SalesFact.client_id == source_id))
+        .scalars()
+        .one()
+    )
+    assert fact.quantity == Decimal("10.000")
+
+
+def test_future_product_binding_does_not_touch_closed_month(
+    client: TestClient,
+    login,
+    catalog: dict[str, Any],
+    db_session,
+    monkeypatch,
+) -> None:
+    from decimal import Decimal
+    from uuid import UUID
+
+    from sqlalchemy import select
+
+    from app.models.domain import Product
+    from app.models.sales import MonthResult, SalesFact
+    from app.services import month_lock
+
+    login("sales")
+    future = client.post(
+        "/api/v1/future-products",
+        json={"name": "Закрытый месяц Позиция", "unit": "кг"},
+    ).json()
+    source_id = UUID(future["id"])
+    db_session.add(
+        SalesFact(
+            year=2025,
+            month=1,
+            client_id=catalog["customer"].id,
+            product_id=source_id,
+            quantity=Decimal("12.000"),
+            amount_rub=Decimal("120.00"),
+        )
+    )
+    db_session.add(MonthResult(year=2025, month=1, status="closed", version=1))
+    db_session.commit()
+
+    locked: list[tuple[int, int]] = []
+    original_lock = month_lock.lock_month
+
+    def spy_lock(db, year: int, month: int) -> None:
+        locked.append((year, month))
+        original_lock(db, year, month)
+
+    monkeypatch.setattr(month_lock, "lock_month", spy_lock)
+    login("commercial")
+    blocked = client.post(
+        f"/api/v1/future-products/{future['id']}/bind",
+        json={"product_id": str(catalog["fin"].id)},
+    )
+    assert blocked.status_code == 409, blocked.text
+    assert "закрыт" in blocked.json()["detail"]
+    assert (2025, 1) in locked
+
+    db_session.expire_all()
+    source = db_session.get(Product, source_id)
+    assert source is not None and source.is_future
+    fact = (
+        db_session.execute(select(SalesFact).where(SalesFact.product_id == source_id))
+        .scalars()
+        .one()
+    )
+    assert fact.quantity == Decimal("12.000")
+
+
+def test_future_binding_allows_unrelated_closed_history_of_target(
+    client: TestClient,
+    login,
+    catalog: dict[str, Any],
+    db_session,
+) -> None:
+    """Старые закрытые строки target без пересечения с source не меняются."""
+    from decimal import Decimal
+
+    from app.models.sales import MonthResult, SalesFact
+
+    db_session.add_all(
+        [
+            SalesFact(
+                year=2025,
+                month=1,
+                client_id=catalog["customer"].id,
+                product_id=catalog["fin"].id,
+                quantity=Decimal("5.000"),
+                amount_rub=Decimal("50.00"),
+            ),
+            MonthResult(year=2025, month=1, status="closed", version=1),
+        ]
+    )
+    db_session.commit()
+
+    login("sales")
+    future_customer = client.post(
+        "/api/v1/future-counterparties",
+        json={"name": "Свободный будущий клиент", "is_customer": True},
+    ).json()
+    future_product = client.post(
+        "/api/v1/future-products",
+        json={"name": "Свободная будущая позиция", "unit": "кг"},
+    ).json()
+
+    login("commercial")
+    bound_customer = client.post(
+        f"/api/v1/future-counterparties/{future_customer['id']}/bind",
+        json={"counterparty_id": str(catalog["customer"].id)},
+    )
+    assert bound_customer.status_code == 200, bound_customer.text
+    bound_product = client.post(
+        f"/api/v1/future-products/{future_product['id']}/bind",
+        json={"product_id": str(catalog["fin"].id)},
+    )
+    assert bound_product.status_code == 200, bound_product.text

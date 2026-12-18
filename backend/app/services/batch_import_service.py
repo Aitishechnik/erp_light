@@ -36,7 +36,7 @@ from __future__ import annotations
 
 import hashlib
 from dataclasses import dataclass
-from decimal import Decimal, InvalidOperation
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -49,6 +49,9 @@ from app.services.import_service import (
     read_rows,
 )
 from app.services.purchase_plan_service import auto_plan_item_id
+
+QUANTITY_STEP = Decimal("0.001")
+MAX_QUANTITY = Decimal("999999999999.999")
 
 
 def name_key(name: str) -> str:
@@ -67,9 +70,10 @@ def parse_quantity(value: str) -> Decimal | None:
     if not text:
         return None
     try:
-        return Decimal(text)
+        number = Decimal(text)
     except InvalidOperation:
         return None
+    return number if number.is_finite() else None
 
 
 @dataclass(frozen=True)
@@ -116,8 +120,14 @@ def _prepare(db: Session, rows: list[dict[str, str]]) -> tuple[list[PreparedItem
         if quantity is None:
             problems.append(f"строка {number}: не разобрано количество «{row['Количество']}»")
             continue
+        # В БД количество хранится как Numeric(15,3). Округляем явно, чтобы
+        # CHECK(quantity > 0) не превращал 0.0004 в необработанный 500.
+        quantity = quantity.quantize(QUANTITY_STEP, rounding=ROUND_HALF_UP)
         if quantity <= 0:
             problems.append(f"строка {number}: количество должно быть больше нуля")
+            continue
+        if quantity > MAX_QUANTITY:
+            problems.append(f"строка {number}: количество больше допустимого")
             continue
 
         if code_column:

@@ -4,6 +4,7 @@ import uuid
 from datetime import date
 from decimal import Decimal
 from io import BytesIO
+from typing import Any
 
 from fastapi.testclient import TestClient
 from openpyxl import Workbook
@@ -443,3 +444,22 @@ def test_journal_keeps_both_uploads(client: TestClient, login) -> None:
     assert [row["kind"] for row in journal] == ["nomenclature", "customers"]
     assert journal[0]["kind_title"] == "Номенклатура"
     assert journal[1]["kind_title"] == "Покупатели"
+
+
+def test_batch_item_quantity_rounding_to_zero_is_reported_not_500(
+    client: TestClient, login, catalog: dict[str, Any]
+) -> None:
+    """0.0004 после округления до Numeric(15,3) — ошибка файла, а не CHECK 500."""
+    from tests.helpers import create_receipt_draft
+    from tests.test_batch_items import part_row, upload_items
+
+    draft = create_receipt_draft(client, "ИТ-ДРОБЬ")
+    good = upload_items(client, draft["id"], part_row(1, "Арахис", "1.5", code="RAW-1"))
+    assert good.status_code == 200, good.text
+
+    bad = upload_items(client, draft["id"], part_row(1, "Арахис", "0.0004", code="RAW-1"))
+    assert bad.status_code == 400, bad.text
+    assert "количество должно быть больше нуля" in bad.json()["detail"]
+    saved = client.get(f"/api/v1/batches/{draft['id']}").json()
+    assert len(saved["items"]) == 1
+    assert saved["items"][0]["quantity"] == "1.500"

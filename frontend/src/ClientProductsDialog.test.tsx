@@ -32,6 +32,13 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
+function jsonResponse(body: unknown): Response {
+  return new Response(JSON.stringify(body), {
+    status: 200,
+    headers: { 'Content-Type': 'application/json' },
+  })
+}
+
 function putBody(): string {
   const mock = fetch as unknown as { mock: { calls: [string, RequestInit?][] } }
   const call = mock.mock.calls.find(([, init]) => init?.method === 'PUT')
@@ -91,6 +98,38 @@ describe('ClientProductsDialog', () => {
 
     expect(await screen.findByTestId('client-products-empty')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Сохранить' })).toBeEnabled()
+  })
+
+  it('не закрывается по Escape, пока сохранение ещё идёт', async () => {
+    const user = userEvent.setup()
+    const onClose = vi.fn()
+    let finishSave!: (response: Response) => void
+    const saving = new Promise<Response>((resolve) => {
+      finishSave = resolve
+    })
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        if ((init?.method ?? 'GET').toUpperCase() === 'PUT') return saving
+        return String(input).includes('/counterparties/c1/products')
+          ? jsonResponse([P1])
+          : jsonResponse([P1, P2])
+      }),
+    )
+    render(<ClientProductsDialog client={CLIENT} onClose={onClose} />)
+
+    expect(await screen.findByText(/SKU-1 · Товар 1/)).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Сохранить' }))
+    expect(screen.getByRole('button', { name: 'Сохранить' })).toBeDisabled()
+
+    await user.keyboard('{Escape}')
+    expect(onClose).not.toHaveBeenCalled()
+    expect(screen.getByTestId('client-products-dialog')).toBeInTheDocument()
+
+    await act(async () => {
+      finishSave(jsonResponse([P1]))
+    })
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1))
   })
 
   it('забирает фокус, держит Tab внутри, закрывается Escape и возвращает фокус', async () => {

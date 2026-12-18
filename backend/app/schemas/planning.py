@@ -398,7 +398,12 @@ class SalesPlanCorrectionItemIn(BaseModel):
     client_id: uuid.UUID
     product_id: uuid.UUID
     month: int = Field(ge=1, le=12)
-    quantity: Decimal = Field(ge=0, description="Новое количество; 0 — удалить строку")
+    quantity: Decimal = Field(
+        ge=0,
+        max_digits=15,
+        decimal_places=3,
+        description="Новое количество; 0 — удалить строку",
+    )
     notes: str | None = Field(default=None, max_length=255)
 
 

@@ -243,27 +243,31 @@ def transfer_drafts(db: Session, user: User, year: int, month: int) -> TransferR
             f"({DECISION_TITLES['transfer_sales'].lower()})"
         )
         try:
-            correction = correction_service.create(
-                db, user, SalesPlanCorrectionCreate(plan_id=plan.id, reason=reason)
-            )
+            # SAVEPOINT на менеджера: ошибка его черновика не откатывает уже
+            # созданные корректировки и не освобождает lock месяца до общего коммита.
+            with db.begin_nested():
+                correction = correction_service.create(
+                    db,
+                    user,
+                    SalesPlanCorrectionCreate(plan_id=plan.id, reason=reason),
+                    commit=False,
+                )
+                db.add(
+                    MonthTransferLink(
+                        month_result_id=state.id,
+                        snapshot_version=state.version,
+                        manager_id=manager_id,
+                        target_year=state.target_year,
+                        target_month=state.target_month,
+                        correction_id=correction.id,
+                    )
+                )
+                db.flush()
+                _apply_shortfalls(db, correction.id, pairs, state.target_month)
         except correction_service.CorrectionError as exc:
-            db.rollback()
             result.skipped.append(DraftSkipped(manager_name=manager_name, reason=exc.message))
             continue
-
-        db.add(
-            MonthTransferLink(
-                month_result_id=state.id,
-                snapshot_version=state.version,
-                manager_id=manager_id,
-                target_year=state.target_year,
-                target_month=state.target_month,
-                correction_id=correction.id,
-            )
-        )
-        db.flush()
-        added = _apply_shortfalls(db, correction.id, pairs, state.target_month)
-        if added == 0:
+        except IntegrityError:
             result.skipped.append(
                 DraftSkipped(manager_name=manager_name, reason="недобор не удалось разложить")
             )
@@ -351,9 +355,5 @@ def _apply_shortfalls(
                 )
             )
         added += 1
-    try:
-        db.flush()
-    except IntegrityError:
-        db.rollback()
-        return 0
+    db.flush()
     return added

@@ -60,6 +60,8 @@ export function ClientProductsDialog({
   const previousFocusRef = useRef<HTMLElement | null>(null)
   const onCloseRef = useRef(onClose)
   onCloseRef.current = onClose
+  const busyRef = useRef(busy)
+  busyRef.current = busy
 
   useEffect(() => {
     let alive = true
@@ -96,7 +98,9 @@ export function ClientProductsDialog({
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         event.preventDefault()
-        onCloseRef.current()
+        // Пока идёт сохранение, закрыть окно нельзя: запрос уже нельзя отменить,
+        // а ошибку пользователь должен увидеть в открытой модалке.
+        if (!busyRef.current) onCloseRef.current()
         return
       }
       if (event.key !== 'Tab') return

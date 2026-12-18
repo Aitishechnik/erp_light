@@ -243,7 +243,19 @@ def _serialize(db: Session, correction: SalesPlanCorrection) -> SalesPlanCorrect
     )
 
 
-def create(db: Session, user: User, payload: SalesPlanCorrectionCreate) -> SalesPlanCorrectionOut:
+def create(
+    db: Session,
+    user: User,
+    payload: SalesPlanCorrectionCreate,
+    *,
+    commit: bool = True,
+) -> SalesPlanCorrectionOut:
+    """Создать черновик корректировки.
+
+    ``commit=False`` нужен для составной операции переноса недобора: вызывающий
+    держит транзакцию и месячный advisory-lock, а ошибка одного менеджера
+    откатывает только его SAVEPOINT, не теряя уже созданных корректировок.
+    """
     _lock_plan(db, payload.plan_id)
     plan = _require_plan(db, payload.plan_id)
     _check_can_propose(user, plan)
@@ -286,9 +298,15 @@ def create(db: Session, user: User, payload: SalesPlanCorrectionCreate) -> Sales
             )
         )
     try:
-        db.commit()
+        if commit:
+            db.commit()
+        else:
+            db.flush()
     except IntegrityError as exc:
-        db.rollback()
+        # Внешний вызов работает без SAVEPOINT — откатываем сами. Вызов внутри
+        # begin_nested() откатит только свою точку сохранения.
+        if commit:
+            db.rollback()
         raise CorrectionError("По плану уже есть открытая корректировка", status_code=409) from exc
     return _serialize(db, _require_correction(db, correction.id))
 

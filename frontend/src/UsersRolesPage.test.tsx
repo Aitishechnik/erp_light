@@ -174,4 +174,26 @@ describe('UsersRolesPage', () => {
       expect(rights.sales_plans.scope).toBe('all')
     })
   })
+
+  it('не даёт сохранить охват own с общим действием уровня', async () => {
+    const user = userEvent.setup()
+    mockApi(routes())
+    render(<UsersRolesPage user={{ id: 'admin-1' }} />)
+
+    await user.click(await screen.findByRole('tab', { name: 'Права уровней' }))
+    await user.click(await screen.findByRole('button', { name: 'Коммерческий директор' }))
+    await user.selectOptions(await screen.findByLabelText('Охват: Планирование продаж'), 'own')
+
+    const conflict = await screen.findByTestId('own-scope-conflict')
+    expect(conflict).toHaveTextContent('«Планирование продаж»: Утверждать')
+    expect(screen.getByRole('button', { name: 'Сохранить права' })).toBeDisabled()
+    const mocked = fetch as unknown as { mock: { calls: [RequestInfo | URL, RequestInit?][] } }
+    expect(
+      mocked.mock.calls.some(
+        ([input, init]) =>
+          String(input).includes('/api/v1/access/') &&
+          (init?.method ?? 'GET').toUpperCase() === 'PUT',
+      ),
+    ).toBe(false)
+  })
 })

@@ -2,6 +2,7 @@ import { type FormEvent, useCallback, useEffect, useMemo, useRef, useState } fro
 import {
   addTaskDependency,
   addTaskReport,
+  addTaskReportWithFiles,
   addTaskStep,
   can,
   changeTaskStatus,
@@ -22,7 +23,6 @@ import {
   type TaskPriority,
   type TaskStep,
   taskFileUrl,
-  uploadTaskReportFile,
 } from './api'
 import {
   barGeometry,
@@ -718,17 +718,21 @@ function TaskCard({
     setBusy(true)
     setError('')
     try {
-      const updated = await addTaskReport(task.id, {
+      const payload: {
+        kind: 'interim' | 'final'
+        text: string
+        progress: number
+        step_id: string | null
+      } = {
         kind: reportStep ? 'interim' : reportKind,
         text: reportText.trim(),
         progress: reportStep ? 0 : reportKind === 'final' ? 100 : Number(reportProgress),
         step_id: reportStep || null,
-      })
-      const fresh = updated.reports[updated.reports.length - 1]
-      if (fresh) {
-        for (const file of reportFiles) {
-          await uploadTaskReportFile(task.id, fresh.id, file)
-        }
+      }
+      if (reportFiles.length > 0) {
+        await addTaskReportWithFiles(task.id, payload, reportFiles)
+      } else {
+        await addTaskReport(task.id, payload)
       }
       setReportText('')
       setReportFiles([])

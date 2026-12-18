@@ -6,7 +6,7 @@ import uuid
 from datetime import date
 from typing import Annotated
 
-from fastapi import APIRouter, File, HTTPException, Query, Response, UploadFile, status
+from fastapi import APIRouter, File, Form, HTTPException, Query, Response, UploadFile, status
 from fastapi.responses import FileResponse
 
 from app.api.deps import CurrentUser, DbSession
@@ -195,6 +195,39 @@ def add_report(
     """Промежуточный отчёт двигает процент, финальный закрывает задачу."""
     try:
         return service.add_report(db, user, task_id, payload)
+    except TaskError as exc:
+        raise _fail(exc) from exc
+
+
+@router.post("/tasks/{task_id}/reports/with-files", response_model=TaskDetailOut)
+def add_report_with_files(
+    task_id: uuid.UUID,
+    user: CurrentUser,
+    db: DbSession,
+    kind: Annotated[str, Form(description="interim — промежуточный, final — финальный")],
+    text: Annotated[str, Form(min_length=3, max_length=4000, description="Что сделано / итог")],
+    files: Annotated[
+        list[UploadFile],
+        File(description="Файлы отчёта: pdf, xlsx, docx, картинки, zip — до 10 штук"),
+    ],
+    progress: Annotated[int, Form(ge=0, le=100, description="Готовность, %")] = 100,
+    step_id: Annotated[uuid.UUID | None, Form(description="Этап, который закрывает отчёт")] = None,
+) -> TaskDetailOut:
+    """Создать отчёт и прикрепить к нему файлы одной атомарной операцией.
+
+    Финальный отчёт закрывает задачу, поэтому обычная последовательная загрузка
+    файлов после него уже получала бы 409; этот endpoint принимает вложения
+    вместе с отчётом до закрытия задачи. Произвольный upload в уже закрытую
+    задачу по-прежнему запрещён отдельным endpoint-ом.
+    """
+    try:
+        return service.add_report(
+            db,
+            user,
+            task_id,
+            TaskReportIn(kind=kind, text=text, progress=progress, step_id=step_id),
+            uploads=files,
+        )
     except TaskError as exc:
         raise _fail(exc) from exc
 

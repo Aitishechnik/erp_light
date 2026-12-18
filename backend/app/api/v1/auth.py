@@ -38,7 +38,9 @@ def login(payload: LoginIn, request: Request, response: Response, db: DbSession)
     """Вход по логину и паролю; ставит cookie сессии."""
     settings = get_settings()
     client_ip = _client_ip(request)
-    retry_after = login_guard.retry_after(db, client_ip, payload.login)
+    # Попытка резервируется в БД до проверки пароля: иначе пачка параллельных
+    # запросов успевает пройти чтение счётчика до записи первого отказа.
+    retry_after = login_guard.reserve_attempt(db, client_ip, payload.login)
     if retry_after:
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
@@ -47,7 +49,6 @@ def login(payload: LoginIn, request: Request, response: Response, db: DbSession)
         )
     user = authenticate(db, payload.login, payload.password)
     if user is None:
-        login_guard.record_failure(db, client_ip, payload.login)
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED, detail="Неверный логин или пароль"
         )

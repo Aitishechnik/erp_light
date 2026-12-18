@@ -1152,3 +1152,81 @@ def test_step_report_is_not_required_before_shifted_due_date(
     assert shown["is_blocked"] is True
     assert shown["steps"][0]["due_date"] == day(14)
     assert shown["steps"][0]["needs_report"] is False
+
+
+def test_final_report_with_files_is_atomic_and_upload_to_closed_is_forbidden(
+    client: TestClient, login: Link, attachments: Path
+) -> None:
+    """Финальный отчёт с файлами сохраняется одним запросом; задача закрывается после файлов."""
+    task = new_task(client, login)
+    login("sales")
+    contents = {
+        "смета.pdf": b"%PDF-1.4 final report",
+        "фото.jpg": b"\xff\xd8\xff\xe0 final photo",
+    }
+    report_url = f"/api/v1/tasks/{task['id']}/reports/with-files"
+    response = client.post(
+        report_url,
+        data={"kind": "final", "text": "Итог с вложениями", "progress": "100"},
+        files=[
+            ("files", ("смета.pdf", contents["смета.pdf"], "application/pdf")),
+            ("files", ("фото.jpg", contents["фото.jpg"], "image/jpeg")),
+        ],
+    )
+    assert response.status_code == 200, response.text
+    detail = response.json()
+    assert detail["status"] == "done"
+    final_report = detail["reports"][-1]
+    assert final_report["kind"] == "final"
+    assert final_report["text"] == "Итог с вложениями"
+    files = {row["original_name"]: row for row in final_report["files"]}
+    assert set(files) == set(contents)
+    assert len(list((attachments / task["id"]).iterdir())) == 2
+
+    for name, content in contents.items():
+        file_id = files[name]["id"]
+        downloaded = client.get(
+            f"/api/v1/tasks/{task['id']}/reports/{final_report['id']}/files/{file_id}"
+        )
+        assert downloaded.status_code == 200
+        assert downloaded.content == content
+
+    # Старый endpoint загрузки в закрытую задачу остаётся запрещённым: ни записи, ни файла.
+    files_url = f"/api/v1/tasks/{task['id']}/reports/{final_report['id']}/files"
+    denied = client.post(
+        files_url,
+        files={"file": ("ещё.pdf", b"%PDF-1.4 extra", "application/pdf")},
+    )
+    assert denied.status_code == 409
+    assert len(client.get(f"/api/v1/tasks/{task['id']}").json()["reports"][-1]["files"]) == 2
+    assert len(list((attachments / task["id"]).iterdir())) == 2
+
+
+def test_report_with_files_is_atomic_when_any_file_is_invalid(
+    client: TestClient, login: Link, attachments: Path
+) -> None:
+    """Плохой файл отклоняет весь отчёт: задача открыта, отчёт и файлы не созданы."""
+    task = new_task(client, login)
+    login("sales")
+    response = client.post(
+        f"/api/v1/tasks/{task['id']}/reports/with-files",
+        data={"kind": "final", "text": "Итог с плохим файлом", "progress": "100"},
+        files=[
+            ("files", ("смета.pdf", b"%PDF-1.4 valid", "application/pdf")),
+            ("files", ("вирус.exe", b"MZ", "application/octet-stream")),
+        ],
+    )
+    assert response.status_code == 415, response.text
+    detail = client.get(f"/api/v1/tasks/{task['id']}").json()
+    assert detail["status"] == "in_progress"
+    assert detail["reports"] == []
+    assert not (attachments / task["id"]).exists()
+
+
+def test_report_with_files_endpoint_is_covered_by_upload_limit() -> None:
+    from app.upload_limits import UPLOAD_PATHS
+
+    assert UPLOAD_PATHS.match(
+        "/api/v1/tasks/00000000-0000-0000-0000-000000000000/reports/with-files"
+    )
+    assert UPLOAD_PATHS.match("/api/v1/tasks/00000000-0000-0000-0000-000000000000/reports/r1/files")

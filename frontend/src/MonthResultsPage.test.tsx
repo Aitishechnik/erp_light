@@ -208,6 +208,56 @@ describe('Итоги месяца', () => {
     expect(screen.getByTestId('month-table')).not.toHaveTextContent('Азбука Вкуса')
   })
 
+  it('позднее сохранение причины прошлого месяца не возвращает его в текущий период', async () => {
+    const user = userEvent.setup()
+    const saved = deferred<Response>()
+    const firstRow = RESULT.rows[0]
+    if (!firstRow) throw new Error('в фикстуре нет строк')
+    const nextResult: MonthResult = {
+      ...RESULT,
+      year: 2026,
+      month: 11,
+      rows: [{ ...firstRow, client_name: 'Ноябрьский клиент' }],
+    }
+    const calls: string[] = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input)
+        const method = (init?.method ?? 'GET').toUpperCase()
+        calls.push(`${method} ${url}`)
+        if (method === 'PUT' && url.includes('/month-results/2026/10/reasons')) return saved.promise
+        if (url.includes('/api/v1/month-results?year=2026&month=10')) return jsonResponse(RESULT)
+        if (url.includes('/api/v1/month-results?year=2026&month=11')) return jsonResponse(nextResult)
+        if (url.includes('/api/v1/products')) return jsonResponse(PRODUCTS)
+        return jsonResponse({ detail: `нет мока для ${method} ${url}` }, 404)
+      }),
+    )
+    render(<MonthResultsPage user={COMMERCIAL} focus={['2026', '10']} />)
+    const table = await screen.findByTestId('month-table')
+
+    const [addReason] = within(table).getAllByRole('button', { name: '+ причина' })
+    if (!addReason) throw new Error('нет кнопки «+ причина»')
+    await user.click(addReason)
+    await user.selectOptions(screen.getByLabelText('Причина отклонения'), 'quality')
+    await user.click(screen.getByRole('button', { name: 'Сохранить' }))
+    await waitFor(() => expect(calls.some((call) => call.startsWith('PUT '))).toBe(true))
+
+    fireEvent.change(screen.getByLabelText('Месяц итогов'), { target: { value: '11' } })
+    await waitFor(() => {
+      expect(screen.getByTestId('month-table')).toHaveTextContent('Ноябрьский клиент')
+    })
+
+    await act(async () => {
+      saved.resolve(jsonResponse({}))
+    })
+    expect(screen.getByTestId('month-table')).toHaveTextContent('Ноябрьский клиент')
+    expect(screen.getByTestId('month-table')).not.toHaveTextContent('Азбука Вкуса')
+    expect(
+      calls.filter((call) => call.startsWith('GET ') && call.includes('year=2026&month=10')),
+    ).toHaveLength(1)
+  })
+
   it('показывает сводку по менеджерам, когда их несколько', async () => {
     const second: MonthRow = {
       client_id: 'c2',
@@ -860,6 +910,52 @@ describe('История закрытий', () => {
 
     await user.click(screen.getByRole('button', { name: 'История закрытий' }))
     expect(await screen.findByTestId('history-table')).toBeInTheDocument()
+  })
+
+  it('поздняя история прошлого месяца не подменяет историю нового периода', async () => {
+    const user = userEvent.setup()
+    const oldHistory = deferred<Response>()
+    const nextClosed: MonthResult = { ...CLOSED, month: 11 }
+    const [firstHistory] = HISTORY
+    if (!firstHistory) throw new Error('в фикстуре нет истории')
+    const calls: string[] = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input)
+        calls.push(url)
+        if (url.includes('/month-results/2026/10/history')) return oldHistory.promise
+        if (url.includes('/month-results/2026/11/history')) {
+          return jsonResponse([{ ...firstHistory, closed_by_name: 'Ноябрьская история' }])
+        }
+        if (url.includes('/api/v1/month-results?year=2026&month=10')) return jsonResponse(CLOSED)
+        if (url.includes('/api/v1/month-results?year=2026&month=11')) return jsonResponse(nextClosed)
+        if (url.includes('/api/v1/products')) return jsonResponse(PRODUCTS)
+        return jsonResponse({ detail: `нет мока для ${url}` }, 404)
+      }),
+    )
+    render(<MonthResultsPage user={COMMERCIAL} focus={['2026', '10']} />)
+
+    await user.click(await screen.findByRole('button', { name: 'История закрытий' }))
+    await waitFor(() => expect(calls.some((url) => url.includes('/2026/10/history'))).toBe(true))
+    fireEvent.change(screen.getByLabelText('Месяц итогов'), { target: { value: '11' } })
+    await screen.findByTestId('month-table')
+    await act(async () => {
+      oldHistory.resolve(jsonResponse(HISTORY))
+    })
+
+    await user.click(screen.getByRole('button', { name: 'История закрытий' }))
+    const table = await screen.findByTestId('history-table')
+    expect(table).toHaveTextContent('Ноябрьская история')
+    expect(table).not.toHaveTextContent('Исполнительный директор')
+    expect(calls.some((url) => url.includes('/2026/11/history'))).toBe(true)
+  })
+
+  it('в закрытом месяце строки очереди видны, но кнопки сопоставления недоступны', async () => {
+    setupHistory(CLOSED, COMMERCIAL)
+    const box = await screen.findByTestId('unmatched-box')
+    expect(box).toHaveTextContent('Месяц закрыт — сопоставлять строки уже нельзя')
+    expect(within(box).getByRole('button', { name: 'Сопоставить' })).toBeDisabled()
   })
 
   it('менеджеру продаж историю не показывает', async () => {

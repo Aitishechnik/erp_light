@@ -4,6 +4,7 @@ from decimal import Decimal
 from io import BytesIO
 from typing import Any
 
+import pytest
 from fastapi.testclient import TestClient
 from openpyxl import Workbook
 from openpyxl.styles import Alignment, Font
@@ -1166,3 +1167,169 @@ def test_closed_month_rejects_new_sales_upload(
     )
     assert blocked.status_code == 409
     assert "Месяц закрыт" in blocked.json()["detail"]
+
+
+def test_plan_fact_counts_overdue_draft_monthly_plan(
+    db_session: Session, catalog: dict[str, Any], users
+) -> None:
+    """После закрытия окна черновик помесячного плана — уже план месяца."""
+    from app.services import plan_fact_service
+
+    manager = _user(db_session, "sales")
+    annual = _plan(
+        db_session,
+        manager,
+        [(catalog["customer"], catalog["fin"], "100.000")],
+        year=2025,
+        month_number=1,
+    )
+    monthly = MonthlySalesPlan(
+        year=2025,
+        month=1,
+        manager_id=manager.id,
+        status="draft",
+    )
+    monthly.items = [
+        MonthlySalesPlanItem(
+            client_id=catalog["customer"].id,
+            product_id=catalog["fin"].id,
+            annual_quantity=Decimal("100.000"),
+            quantity=Decimal("150.000"),
+            reason="план месяца выше годового",
+        )
+    ]
+    db_session.add_all([annual, monthly])
+    db_session.commit()
+
+    body = plan_fact_service.summary(db_session, manager, 2025)
+    january = body.months[0]
+    assert january.annual_quantity == Decimal("100.000")
+    assert january.monthly_quantity == Decimal("150.000")
+    assert january.monthly_state == "approved"
+    assert january.revised is True
+    detail = plan_fact_service.detail(db_session, manager, 2025, 1)
+    assert detail.monthly_quantity == Decimal("150.000")
+
+
+def test_month_lock_keys_are_distinct_for_all_months() -> None:
+    from app.services.month_lock import _key
+
+    keys = [_key(2026, month) for month in range(1, 13)]
+    assert len(set(keys)) == 12
+
+
+def test_transfer_keeps_created_when_next_manager_fails(
+    monkeypatch, db_session: Session, catalog: dict[str, Any], users
+) -> None:
+    """Сбой следующего менеджера откатывает только его SAVEPOINT, не весь перенос."""
+    from datetime import date
+
+    from app.models.planning import SalesPlanCorrection
+    from app.models.sales import MonthResult, MonthTransferLink
+    from app.services import month_transfer_service
+    from app.services import sales_plan_correction_service as correction_service
+
+    manager1 = _user(db_session, "sales")
+    manager2 = _user(db_session, "sales2")
+    actor = _user(db_session, "commercial")
+    target_year = date.today().year + 1
+    plan1 = _plan(
+        db_session,
+        manager1,
+        [(catalog["customer"], catalog["fin"], "100.000")],
+        year=target_year,
+        month_number=2,
+    )
+    plan2 = _plan(
+        db_session,
+        manager2,
+        [(catalog["customer"], catalog["fin"], "100.000")],
+        year=target_year,
+        month_number=2,
+    )
+    state = MonthResult(
+        year=2025,
+        month=1,
+        status="closed",
+        version=1,
+        decision="transfer_sales",
+        target_year=target_year,
+        target_month=2,
+        snapshot={
+            "rows": [
+                {
+                    "manager_id": str(manager1.id),
+                    "manager": manager1.full_name,
+                    "client_id": str(catalog["customer"].id),
+                    "product_id": str(catalog["fin"].id),
+                    "plan": "20.000",
+                    "fact": "0.000",
+                },
+                {
+                    "manager_id": str(manager2.id),
+                    "manager": manager2.full_name,
+                    "client_id": str(catalog["customer"].id),
+                    "product_id": str(catalog["fin"].id),
+                    "plan": "30.000",
+                    "fact": "0.000",
+                },
+            ]
+        },
+    )
+    db_session.add(state)
+    db_session.commit()
+
+    original = correction_service.create
+
+    def flaky_create(db, user, payload, **kwargs):
+        if payload.plan_id == plan2.id:
+            raise correction_service.CorrectionError("ошибка второго менеджера", status_code=409)
+        return original(db, user, payload, **kwargs)
+
+    monkeypatch.setattr(correction_service, "create", flaky_create)
+    result = month_transfer_service.transfer_drafts(db_session, actor, 2025, 1)
+
+    assert [row.manager_name for row in result.created] == [manager1.full_name]
+    assert result.skipped[-1].reason == "ошибка второго менеджера"
+    db_session.expire_all()
+    first = (
+        db_session.execute(
+            select(SalesPlanCorrection).where(SalesPlanCorrection.plan_id == plan1.id)
+        )
+        .scalars()
+        .all()
+    )
+    assert len(first) == 1 and first[0].status == "draft"
+    link = (
+        db_session.execute(
+            select(MonthTransferLink).where(MonthTransferLink.month_result_id == state.id)
+        )
+        .scalars()
+        .one()
+    )
+    assert link.correction_id == first[0].id
+    assert link.manager_id == manager1.id
+    assert (
+        db_session.execute(
+            select(SalesPlanCorrection).where(SalesPlanCorrection.plan_id == plan2.id)
+        )
+        .scalars()
+        .first()
+        is None
+    )
+
+
+def test_correction_item_quantity_has_database_scale() -> None:
+    from uuid import uuid4
+
+    from pydantic import ValidationError
+
+    from app.schemas.planning import SalesPlanCorrectionItemIn
+
+    with pytest.raises(ValidationError):
+        SalesPlanCorrectionItemIn(
+            client_id=uuid4(),
+            product_id=uuid4(),
+            month=1,
+            quantity=Decimal("1.2345"),
+        )

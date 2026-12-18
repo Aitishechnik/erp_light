@@ -72,12 +72,20 @@ def _annual_plans(db: Session, year: int, manager_id: uuid.UUID | None) -> list[
 def _monthly_plans(db: Session, year: int, manager_id: uuid.UUID | None) -> list[MonthlySalesPlan]:
     statement = (
         select(MonthlySalesPlan)
-        .where(MonthlySalesPlan.year == year, MonthlySalesPlan.status == "approved")
+        .where(MonthlySalesPlan.year == year, MonthlySalesPlan.status.in_(("approved", "draft")))
         .options(selectinload(MonthlySalesPlan.items))
     )
     if manager_id is not None:
         statement = statement.where(MonthlySalesPlan.manager_id == manager_id)
-    return list(db.execute(statement).scalars().all())
+    plans = list(db.execute(statement).scalars().all())
+    # После закрытия окна черновик уже нельзя менять: он участвует в сравнении
+    # так же, как в итогах месяца и сигналах закупкам (month_result_service).
+    # До закрытия окна планом месяца остаётся только явно утверждённый документ.
+    return [
+        plan
+        for plan in plans
+        if plan.status == "approved" or window_state(year, plan.month) == "closed"
+    ]
 
 
 def _facts(db: Session, year: int, manager_id: uuid.UUID | None) -> list[SalesFact]:

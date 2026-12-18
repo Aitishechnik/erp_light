@@ -400,3 +400,33 @@ def test_receipt_outside_plan_year_goes_to_boundary_month(
         {"month": 12, "quantity": "7.000"},
     ]
     assert Decimal(item["fact_quantity"]) == Decimal("12.000")
+
+
+def test_unchanged_receipt_link_survives_reopened_plan(
+    client: TestClient, login, catalog: dict[str, Any]
+) -> None:
+    """Правка поступления не требует заново утверждать уже сохранённую им ссылку."""
+    data = _approved_plan(client, login, catalog)
+    line_id = str(data["line"]["id"])
+    body = put_batch(client, _receipt("ИТ-1", plan_item_id=line_id))
+
+    login("executive")
+    reopened = client.post(
+        f"/api/v1/purchase-plans/{data['plan']['id']}/reopen",
+        json={"reason": "вернуть в работу для проверки"},
+    )
+    assert reopened.status_code == 200, reopened.text
+
+    login("purchase")
+    payload = _receipt("ИТ-1", quantity="15", plan_item_id=line_id)
+    payload["items"][0]["id"] = body["items"][0]["id"]
+    updated = client.put(f"/api/v1/batches/{body['id']}", json=payload)
+    assert updated.status_code == 200, updated.text
+    assert updated.json()["items"][0]["purchase_plan_item_id"] == line_id
+    assert updated.json()["items"][0]["quantity"] == "15.000"
+
+    # Старый клиент присылает замену строк без id — однозначная та же ссылка цела.
+    legacy_payload = _receipt("ИТ-1", quantity="16", plan_item_id=line_id)
+    legacy = client.put(f"/api/v1/batches/{body['id']}", json=legacy_payload)
+    assert legacy.status_code == 200, legacy.text
+    assert legacy.json()["items"][0]["purchase_plan_item_id"] == line_id

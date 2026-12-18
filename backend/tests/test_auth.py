@@ -5,7 +5,8 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.config import Settings
-from app.models.auth import AuthSession, User
+from app.models.auth import AuthSession, LoginThrottle, User
+from app.services import login_guard
 from app.services.auth import hash_password, token_hash, verify_password
 from tests.conftest import DEMO_PASSWORD
 
@@ -44,6 +45,27 @@ def test_login_throttle_is_not_bypassed_by_query_string(client: TestClient, logo
         "/api/v1/auth/login?x=1", json={"login": "sales", "password": DEMO_PASSWORD}
     )
     assert blocked_correct.status_code == 429
+
+
+def test_successful_login_after_few_failures_resets_guard(
+    client: TestClient, logout, db_session: Session
+) -> None:
+    logout()
+    for _ in range(login_guard.MAX_FAILURES - 1):
+        failed = client.post(
+            "/api/v1/auth/login?x=1", json={"login": "sales", "password": "не тот"}
+        )
+        assert failed.status_code == 401
+
+    ok = client.post("/api/v1/auth/login?x=1", json={"login": "sales", "password": DEMO_PASSWORD})
+    assert ok.status_code == 200, ok.text
+    assert db_session.scalars(select(LoginThrottle)).all() == []
+
+    # Новый неуспешный вход после успешного начинается с чистого счётчика.
+    failed_again = client.post("/api/v1/auth/login", json={"login": "sales", "password": "не тот"})
+    assert failed_again.status_code == 401
+    rows = db_session.scalars(select(LoginThrottle)).all()
+    assert [row.failures for row in rows] == [1]
 
 
 def test_logout_removes_cookie_header(client: TestClient, logout) -> None:

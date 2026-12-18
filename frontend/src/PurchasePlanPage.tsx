@@ -771,8 +771,28 @@ export function PurchasePlanPage({ user, focus }: { user: SessionUser; focus?: s
   const isExecutive = can(user, 'purchase_plan', 'approve')
   const yearEditable = (plan?.editable_months.length ?? 0) > 0
   const canEdit = plan !== null && plan.status === 'draft' && isEditor && yearEditable
-  const canSubmit = canEdit && drafts.length > 0 && plan?.source.state !== 'changed'
+  /**
+   * backend `_ensure_source_acknowledged` требует annual_state == 'ok'.
+   * В публичном source это missing (плана нет) и revision (пересматривается).
+   */
+  const annualBlocksConsent =
+    plan !== null && (plan.source.state === 'missing' || plan.source.state === 'revision')
+  const canSubmit =
+    canEdit && drafts.length > 0 && plan?.source.state !== 'changed' && !annualBlocksConsent
   const canApprove = plan !== null && plan.status === 'on_review' && isExecutive
+  const canApproveNow = canApprove && plan.source.state !== 'changed' && !annualBlocksConsent
+  const submitBlockedReason =
+    plan?.source.state === 'changed'
+      ? 'Сначала примите изменения плана продаж'
+      : annualBlocksConsent
+        ? plan.source.title
+        : undefined
+  const approveBlockedReason =
+    plan?.source.state === 'changed'
+      ? 'Сначала примите изменения плана продаж'
+      : annualBlocksConsent
+        ? plan.source.title
+        : undefined
   const canReopen = plan !== null && plan.status === 'approved' && isExecutive
   const canDelete = can(user, 'purchase_plan', 'delete') && plan !== null && plan.status === 'draft'
   const sourceChanged = plan?.source.state === 'changed' || plan?.source.state === 'no_snapshot'
@@ -1035,6 +1055,10 @@ export function PurchasePlanPage({ user, focus }: { user: SessionUser; focus?: s
     }
     if (plan.source.state === 'changed') {
       setError('Сначала примите изменения плана продаж к сведению')
+      return
+    }
+    if (annualBlocksConsent) {
+      setError(plan.source.title)
       return
     }
     const items = collectItems()
@@ -1307,11 +1331,7 @@ export function PurchasePlanPage({ user, focus }: { user: SessionUser; focus?: s
                   <button
                     type="button"
                     disabled={busy || !canSubmit}
-                    title={
-                      plan.source.state === 'changed'
-                        ? 'Сначала примите изменения плана продаж'
-                        : undefined
-                    }
+                    title={submitBlockedReason}
                     onClick={submit}
                   >
                     Отправить на согласование
@@ -1321,7 +1341,8 @@ export function PurchasePlanPage({ user, focus }: { user: SessionUser; focus?: s
                   <button
                     type="button"
                     className="primary"
-                    disabled={busy || plan.source.state === 'changed'}
+                    disabled={busy || !canApproveNow}
+                    title={approveBlockedReason}
                     onClick={() => void run(() => approvePurchasePlan(plan.id), 'План утверждён')}
                   >
                     Утвердить

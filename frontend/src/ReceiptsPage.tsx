@@ -25,6 +25,11 @@ import {
   updateBatch,
   uploadBatchItems,
 } from './api'
+import {
+  calculateCustomsTotals,
+  calculateLiveCost,
+  type LiveCost,
+} from './receiptCost'
 
 /** Позиции из файла «Партия» грузят те же роли, что правят поступления. */
 
@@ -379,47 +384,6 @@ function emptyExpense(row: ExpenseDraft): boolean {
   return row.key.startsWith('enew') && row.description.trim() === '' && row.amount.trim() === ''
 }
 
-/** Итог по одной категории валютного долга: инвойс или Risk. */
-type CategoryTotals = {
-  total: number
-  paidCurrency: number
-  paidRub: number
-  remaining: number
-  rate: number
-  plannedCurrency: number
-  plannedRub: number
-}
-
-/**
- * Живой расчёт себестоимости — та же формула, что на сервере:
- *   пошлина$ = цена × %пошлины;  НДС$ = (цена + пошлина$) × %НДС
- *   курс кат. = (Σ платёж × курс платежа + остаток × курс ЦБ) ÷ сумма категории$
- *   цена за ед.₽ = цена × курс инвойса + (пошлина$ + НДС$) × курс ЦБ
- *                  + Risk$ × курс Risk + доля общих расходов на единицу
- * Налоги до растаможки — по курсу ЦБ на текущий день; после — из фикса строки.
- * Общие расходы делятся по полной валютной стоимости строки (инвойс + Risk).
- */
-type LiveCost = {
-  invoice: CategoryTotals
-  risk: CategoryTotals
-  cbrRate: number
-  /** Средний курс партии по инвойсу и Risk — как в списке поступлений. */
-  averageRate: number
-  expensesRub: number
-  dutyRub: number
-  vatRub: number
-  unit: Record<string, number>
-  itemTotal: Record<string, number>
-  total: number
-  limitInvoiceExceeded: boolean
-  limitRiskExceeded: boolean
-}
-
-/** Округление денег до копейки (HALF_UP, как на сервере). */
-function round2(value: number): number {
-  return Math.round(value * 100) / 100
-}
-
 /** Округление курса до шести знаков — так он хранится на сервере. */
 function round6(value: number): number {
   return Math.round(value * 1_000_000) / 1_000_000
@@ -440,129 +404,8 @@ function expenseRub(row: ExpenseDraft, usdRate: number | null): number {
   return amount
 }
 
-function categoryTotals(
-  total: number,
-  rows: { amount: number; rate: number; category: PaymentCategory; date: string }[],
-  category: PaymentCategory,
-  today: string,
-  cbrRate: number,
-): CategoryTotals {
-  let paidCurrency = 0
-  let paidRub = 0
-  let plannedCurrency = 0
-  let plannedRub = 0
-  for (const row of rows) {
-    if (row.category !== category) continue
-    const rub = row.amount * row.rate
-    // Платёж с будущей датой — план: показываем, но в расчёт не берём.
-    if (row.date && row.date <= today) {
-      paidCurrency += row.amount
-      paidRub += rub
-    } else {
-      plannedCurrency += row.amount
-      plannedRub += rub
-    }
-  }
-  const remaining = Math.max(0, total - paidCurrency)
-  // Курс на сервере хранится с шестью знаками — повторяем то же округление,
-  // иначе живой расчёт разойдётся с сохранённым на копейку.
-  const exact = total > 0 ? (paidRub + remaining * cbrRate) / total : 0
-  const rate = round6(exact)
-  return { total, paidCurrency, paidRub, remaining, rate, plannedCurrency, plannedRub }
-}
-
-function liveCost(draft: Draft, usdRate: number | null): LiveCost {
-  const today = iso(new Date())
-  const cbrRate = draft.currency.trim().toUpperCase() === 'RUB' ? 1 : number(draft.rate) || 1
-
-  const rows = draft.items.map((item) => {
-    const quantity = number(item.quantity)
-    const price = number(item.price)
-    const riskUnit = number(item.risk)
-    return {
-      key: item.key,
-      quantity,
-      price,
-      riskUnit,
-      invoice: price * quantity,
-      risk: riskUnit * quantity,
-    }
-  })
-  const invoiceTotal = rows.reduce((sum, row) => sum + row.invoice, 0)
-  const riskTotal = rows.reduce((sum, row) => sum + row.risk, 0)
-
-  const payments = draft.payments.map((row) => ({
-    amount: number(row.amount),
-    rate: number(row.rate),
-    category: row.category,
-    date: row.date,
-  }))
-  const invoice = categoryTotals(invoiceTotal, payments, 'invoice', today, cbrRate)
-  const risk = categoryTotals(riskTotal, payments, 'risk', today, cbrRate)
-
-  const expensesRub = draft.expenses.reduce((sum, row) => sum + expenseRub(row, usdRate), 0)
-
-  const unit: Record<string, number> = {}
-  const itemTotal: Record<string, number> = {}
-  let dutyRub = 0
-  let vatRub = 0
-  const fullTotal = invoiceTotal + riskTotal
-  // Растаможенная партия: пошлина и НДС — фикс в рублях, курс их не трогает.
-  const cleared = draft.customsDate !== ''
-  for (const item of draft.items) {
-    const row = rows.find((candidate) => candidate.key === item.key)
-    const quantity = row?.quantity ?? 0
-    const price = row?.price ?? 0
-    const riskUnit = row?.riskUnit ?? 0
-    const share = fullTotal > 0 ? ((row?.invoice ?? 0) + (row?.risk ?? 0)) / fullTotal : 0
-    // Сервер округляет долю расходов и сумму строки до копейки — повторяем,
-    // чтобы живой расчёт совпадал с сохранённым.
-    const expensesItem = round2(expensesRub * share)
-    let rowTotal: number
-    if (cleared) {
-      // Как на сервере: товар по курсу инвойса, Risk по своему, таможня — фиксом.
-      const dutyItem = number(item.dutyRub)
-      const vatItem = number(item.vatRub)
-      const goodsRub = round2(round2(price * quantity) * invoice.rate)
-      const riskRub = round2(round2(riskUnit * quantity) * risk.rate)
-      rowTotal = round2(goodsRub + dutyItem + vatItem + riskRub + expensesItem)
-      dutyRub += dutyItem
-      vatRub += vatItem
-    } else {
-      const dutyUnit = (price * number(item.duty)) / 100
-      const vatUnit = ((price + dutyUnit) * number(item.vat)) / 100
-      // До растаможки налоги — по курсу ЦБ, товар — по курсу инвойса.
-      const baseUnit = price * invoice.rate + (dutyUnit + vatUnit) * cbrRate + riskUnit * risk.rate
-      rowTotal = round2(baseUnit * quantity + expensesItem)
-      dutyRub += round2(dutyUnit * quantity * cbrRate)
-      vatRub += round2(vatUnit * quantity * cbrRate)
-    }
-    itemTotal[item.key] = rowTotal
-    unit[item.key] = quantity > 0 ? round2(rowTotal / quantity) : 0
-  }
-
-  let total = 0
-  for (const item of draft.items) total += itemTotal[item.key] ?? 0
-
-  // Средний курс партии — по обоим валютным долгам, взвешенно по их суммам.
-  const debts = invoiceTotal + riskTotal
-  const averageRate =
-    debts > 0 ? round6((invoice.rate * invoiceTotal + risk.rate * riskTotal) / debts) : 0
-
-  return {
-    invoice,
-    risk,
-    cbrRate,
-    averageRate,
-    expensesRub,
-    dutyRub,
-    vatRub,
-    unit,
-    itemTotal,
-    total,
-    limitInvoiceExceeded: invoice.paidCurrency + invoice.plannedCurrency > invoiceTotal,
-    limitRiskExceeded: risk.paidCurrency + risk.plannedCurrency > riskTotal,
-  }
+function liveCost(draft: Draft, usdRate: string | null): LiveCost {
+  return calculateLiveCost(draft, usdRate, iso(new Date()))
 }
 
 function draftFrom(batch: Batch): Draft {
@@ -777,7 +620,7 @@ export function ReceiptsPage({ user, focus }: { user?: SessionUser; focus?: stri
 
   const dayBatches = byDay.get(day) ?? []
   const planLineOptions = useMemo(() => approvedPlanLines(plans), [plans])
-  const cost = draft ? liveCost(draft, usdRate === null ? null : number(usdRate)) : null
+  const cost = draft ? liveCost(draft, usdRate) : null
   const hasRisk = (cost?.risk.total ?? 0) > 0
   /** Партия растаможена: пошлина и НДС — фикс в рублях, строки только для чтения. */
   const cleared = (draft?.customsDate ?? '') !== ''
@@ -954,22 +797,15 @@ export function ReceiptsPage({ user, focus }: { user?: SessionUser; focus?: stri
    * Итоги растаможки по строкам: пошлина и НДС партии в рублях по курсу фиксации.
    * Округление как на сервере — валютная сумма строки, потом умножение на курс.
    */
-  const customsTotals = (source: Draft, rate: number): { duty: number; vat: number } => {
-    let duty = 0
-    let vat = 0
-    for (const item of source.items) {
-      const quantity = number(item.quantity)
-      const price = number(item.price)
-      const dutyUnit = (price * number(item.duty)) / 100
-      const vatUnit = ((price + dutyUnit) * number(item.vat)) / 100
-      duty += round2(round2(dutyUnit * quantity) * rate)
-      vat += round2(round2(vatUnit * quantity) * rate)
-    }
-    return { duty: round2(duty), vat: round2(vat) }
-  }
+  const customsTotals = (source: Draft, rate: string | number): { duty: number; vat: number } =>
+    calculateCustomsTotals(source, rate)
 
   const batchCurrencyRate = (source: Draft) =>
-    source.currency.trim().toUpperCase() === 'RUB' ? 1 : number(source.rate) || 1
+    source.currency.trim().toUpperCase() === 'RUB'
+      ? '1'
+      : number(source.rate) > 0
+        ? source.rate
+        : '1'
 
   /**
    * Курс ЦБ на выбранную дату растаможки: подтягиваем сами при смене даты и по кнопке.
@@ -980,7 +816,7 @@ export function ReceiptsPage({ user, focus }: { user?: SessionUser; focus?: stri
     if (!draft || !day) return
     try {
       const row = await fetchRate(draft.currency.trim().toUpperCase() || 'RUB', day)
-      const rate = number(row.rate) || 1
+      const rate = number(row.rate) > 0 ? row.rate : '1'
       setCustoms((current) => {
         // Пока ходили в ЦБ, дату могли сменить: применяем ответ только к своей дате.
         if (current === null || current.date !== day) return current
@@ -1025,7 +861,7 @@ export function ReceiptsPage({ user, focus }: { user?: SessionUser; focus?: stri
   /** Курс в окне растаможки правят руками — итоги пересчитываем по строкам. */
   const changeCustomsRate = (value: string) => {
     if (!draft || !customs) return
-    const totals = customsTotals(draft, number(value))
+    const totals = customsTotals(draft, value)
     setCustoms({
       ...customs,
       rate: value,
@@ -1085,7 +921,7 @@ export function ReceiptsPage({ user, focus }: { user?: SessionUser; focus?: stri
     // Для рублёвой партии автокурса нет: галочка могла остаться от прежней валюты.
     const batchCurrency = draft.currency.trim().toUpperCase() || 'RUB'
     const defaultPaymentRate = batchCurrency === 'RUB' ? '1' : draft.rate
-    const current = liveCost(draft, usdRate === null ? null : number(usdRate))
+    const current = liveCost(draft, usdRate)
     if (current.limitInvoiceExceeded || current.limitRiskExceeded) {
       setError('Сумма валютных платежей больше суммы партии по этой категории')
       return

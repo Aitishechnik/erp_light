@@ -36,7 +36,7 @@ from app.models.planning import (
     SalesPlanCorrectionItem,
     SalesPlanItem,
 )
-from app.models.sales import DeviationReason, SalesFact, SalesFactUnmatched
+from app.models.sales import DeviationReason, MonthResult, SalesFact, SalesFactUnmatched
 from app.schemas.counterparties import (
     FutureCounterpartyBindOut,
     FutureCounterpartyIn,
@@ -45,6 +45,7 @@ from app.schemas.counterparties import (
 )
 from app.services.client_product_service import move_counterparty_bindings
 from app.services.directory_service import DirectoryError
+from app.services.month_lock import lock_months
 
 OPEN_CORRECTION_STATUSES = ("draft", "on_review")
 
@@ -394,6 +395,76 @@ def _open_correction_blocks(db: Session, counterparty_id: uuid.UUID) -> bool:
     )
 
 
+def _touched_months(db: Session, counterparty_ids: set[uuid.UUID]) -> set[tuple[int, int]]:
+    """Месяцы, документы которых изменит слияние source → target."""
+    periods: set[tuple[int, int]] = set()
+    queries = (
+        select(SalesPlan.year, SalesPlanItem.month)
+        .join(SalesPlanItem, SalesPlanItem.plan_id == SalesPlan.id)
+        .where(SalesPlanItem.client_id.in_(counterparty_ids)),
+        select(SalesPlan.year, SalesPlanCorrectionItem.month)
+        .join(
+            SalesPlanCorrection,
+            SalesPlanCorrectionItem.correction_id == SalesPlanCorrection.id,
+        )
+        .join(SalesPlan, SalesPlan.id == SalesPlanCorrection.plan_id)
+        .where(SalesPlanCorrectionItem.client_id.in_(counterparty_ids)),
+        select(MonthlySalesPlan.year, MonthlySalesPlan.month)
+        .join(MonthlySalesPlanItem, MonthlySalesPlanItem.plan_id == MonthlySalesPlan.id)
+        .where(MonthlySalesPlanItem.client_id.in_(counterparty_ids)),
+        select(MonthlySalesPlan.year, MonthlySalesPlan.month)
+        .join(MonthlySalesPlanEvent, MonthlySalesPlanEvent.plan_id == MonthlySalesPlan.id)
+        .where(MonthlySalesPlanEvent.client_id.in_(counterparty_ids)),
+        select(SalesFact.year, SalesFact.month).where(SalesFact.client_id.in_(counterparty_ids)),
+        select(SalesFactUnmatched.year, SalesFactUnmatched.month).where(
+            SalesFactUnmatched.client_id.in_(counterparty_ids)
+        ),
+        select(DeviationReason.year, DeviationReason.month).where(
+            DeviationReason.client_id.in_(counterparty_ids)
+        ),
+    )
+    for query in queries:
+        periods.update(
+            (int(year), int(month))
+            for year, month in db.execute(query).all()
+            if 1 <= int(month) <= 12
+        )
+    return periods
+
+
+def _lock_open_months(db: Session, counterparty_ids: set[uuid.UUID]) -> None:
+    """Не дать привязке изменить закрытый месяц и сериализовать её с закрытием."""
+    locked: set[tuple[int, int]] = set()
+    while True:
+        periods = _touched_months(db, counterparty_ids)
+        new = periods - locked
+        if new:
+            lock_months(db, new)
+            locked.update(new)
+            # Пока ждали lock, могли появиться ссылки ещё на один месяц.
+            continue
+        break
+    years = {year for year, _month in periods}
+    closed = (
+        set(
+            (int(year), int(month))
+            for year, month in db.execute(
+                select(MonthResult.year, MonthResult.month).where(
+                    MonthResult.year.in_(years), MonthResult.status == "closed"
+                )
+            ).all()
+        )
+        if years
+        else set()
+    )
+    if closed & periods:
+        labels = ", ".join(f"{month:02d}.{year}" for year, month in sorted(closed & periods))
+        raise DirectoryError(
+            f"Нельзя привязать: закрыты месяцы {labels}. Откройте месяц заново и повторите.",
+            status_code=409,
+        )
+
+
 def _merge_plan_items(
     db: Session, source: Counterparty, target: Counterparty
 ) -> tuple[int, set[uuid.UUID]]:
@@ -631,6 +702,10 @@ def bind_future_counterparty(
         raise DirectoryError(f"Контрагент «{target.name}» отключён")
     if source.id == target.id:
         raise DirectoryError("Это тот же самый контрагент")
+    # Строки target могут измениться только при совпадении с источником в том же
+    # месяце, поэтому достаточно его месяцев. Старые закрытые факты одного
+    # target, к которым source не привязан, привязку не блокируют.
+    _lock_open_months(db, {source.id})
     if _open_correction_blocks(db, source.id):
         raise DirectoryError(
             "Контрагент есть в открытой корректировке плана — сначала утвердите или отмените её",

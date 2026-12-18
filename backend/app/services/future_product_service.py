@@ -34,7 +34,7 @@ from app.models.planning import (
     SalesPlanCorrectionItem,
     SalesPlanItem,
 )
-from app.models.sales import DeviationReason, ProductAlias, SalesFact
+from app.models.sales import DeviationReason, MonthResult, ProductAlias, SalesFact
 from app.schemas.domain import (
     FutureProductBindOut,
     FutureProductIn,
@@ -43,6 +43,7 @@ from app.schemas.domain import (
 )
 from app.services.client_product_service import move_product_bindings
 from app.services.directory_service import DirectoryError
+from app.services.month_lock import lock_months
 
 OPEN_CORRECTION_STATUSES = ("draft", "on_review")
 
@@ -66,12 +67,19 @@ def _check_name(db: Session, name: str, *, exclude_id: uuid.UUID | None = None) 
     clean = name.strip()
     if not clean:
         raise DirectoryError("Укажите название позиции")
-    existing = (
-        db.execute(select(Product).where(func.lower(Product.name) == clean.lower()))
-        .scalars()
-        .first()
+    # PostgreSQL lower() зависит от локали кластера (здесь C) и не приводит
+    # кириллицу к нижнему регистру. Сравниваем в Python через casefold, чтобы
+    # проверка одинаково работала для русских названий на любой локали.
+    needle = clean.casefold()
+    existing = next(
+        (
+            row
+            for row in db.execute(select(Product)).scalars()
+            if row.id != exclude_id and row.name.strip().casefold() == needle
+        ),
+        None,
     )
-    if existing is not None and existing.id != exclude_id:
+    if existing is not None:
         label = existing.name if existing.is_future else f"{existing.code} · {existing.name}"
         raise DirectoryError(f"Позиция «{label}» уже есть — выберите её в списке", status_code=409)
     return clean
@@ -367,6 +375,73 @@ def _open_correction_blocks(db: Session, product_id: uuid.UUID) -> bool:
     )
 
 
+def _touched_months(db: Session, product_ids: set[uuid.UUID]) -> set[tuple[int, int]]:
+    """Месяцы, документы которых изменит слияние source → target."""
+    periods: set[tuple[int, int]] = set()
+    queries = (
+        select(SalesPlan.year, SalesPlanItem.month)
+        .join(SalesPlanItem, SalesPlanItem.plan_id == SalesPlan.id)
+        .where(SalesPlanItem.product_id.in_(product_ids)),
+        select(SalesPlan.year, SalesPlanCorrectionItem.month)
+        .join(
+            SalesPlanCorrection,
+            SalesPlanCorrectionItem.correction_id == SalesPlanCorrection.id,
+        )
+        .join(SalesPlan, SalesPlan.id == SalesPlanCorrection.plan_id)
+        .where(SalesPlanCorrectionItem.product_id.in_(product_ids)),
+        select(MonthlySalesPlan.year, MonthlySalesPlan.month)
+        .join(MonthlySalesPlanItem, MonthlySalesPlanItem.plan_id == MonthlySalesPlan.id)
+        .where(MonthlySalesPlanItem.product_id.in_(product_ids)),
+        select(MonthlySalesPlan.year, MonthlySalesPlan.month)
+        .join(MonthlySalesPlanEvent, MonthlySalesPlanEvent.plan_id == MonthlySalesPlan.id)
+        .where(MonthlySalesPlanEvent.product_id.in_(product_ids)),
+        select(SalesFact.year, SalesFact.month).where(SalesFact.product_id.in_(product_ids)),
+        select(DeviationReason.year, DeviationReason.month).where(
+            DeviationReason.product_id.in_(product_ids)
+        ),
+    )
+    for query in queries:
+        periods.update(
+            (int(year), int(month))
+            for year, month in db.execute(query).all()
+            if 1 <= int(month) <= 12
+        )
+    return periods
+
+
+def _lock_open_months(db: Session, product_ids: set[uuid.UUID]) -> None:
+    """Не дать привязке изменить закрытый месяц и сериализовать её с закрытием."""
+    locked: set[tuple[int, int]] = set()
+    while True:
+        periods = _touched_months(db, product_ids)
+        new = periods - locked
+        if new:
+            lock_months(db, new)
+            locked.update(new)
+            # Пока ждали lock, могли появиться ссылки ещё на один месяц.
+            continue
+        break
+    years = {year for year, _month in periods}
+    closed = (
+        set(
+            (int(year), int(month))
+            for year, month in db.execute(
+                select(MonthResult.year, MonthResult.month).where(
+                    MonthResult.year.in_(years), MonthResult.status == "closed"
+                )
+            ).all()
+        )
+        if years
+        else set()
+    )
+    if closed & periods:
+        labels = ", ".join(f"{month:02d}.{year}" for year, month in sorted(closed & periods))
+        raise DirectoryError(
+            f"Нельзя привязать: закрыты месяцы {labels}. Откройте месяц заново и повторите.",
+            status_code=409,
+        )
+
+
 def _merge_plan_items(db: Session, source: Product, target: Product) -> tuple[int, set[uuid.UUID]]:
     """Перенести строки плана; совпадение «клиент + месяц» складывается."""
     rows = (
@@ -479,6 +554,9 @@ def bind_future_product(
         raise DirectoryError(f"Позиция «{target.code} · {target.name}» отключена")
     if source.id == target.id:
         raise DirectoryError("Это та же самая позиция")
+    # Совпадающие строки target меняются только в месяцах, где есть строки
+    # source; его старые закрытые факты без пересечения привязку не блокируют.
+    _lock_open_months(db, {source.id})
     if _open_correction_blocks(db, source.id):
         raise DirectoryError(
             "Позиция есть в открытой корректировке плана — сначала утвердите или отмените её",

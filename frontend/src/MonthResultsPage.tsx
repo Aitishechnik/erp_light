@@ -239,11 +239,19 @@ export function MonthResultsPage({ user, focus }: { user: SessionUser; focus?: s
   const loadSeqRef = useRef(0)
   const loadAbortRef = useRef<AbortController | null>(null)
   const appliedFocusRef = useRef<string | null>(null)
+  /** Текущий период для async-ответов: state ещё не обновился, а ref уже новый. */
+  const periodRef = useRef({ year, month })
+  const isCurrentPeriod = useCallback(
+    (forYear: number, forMonth: number) =>
+      periodRef.current.year === forYear && periodRef.current.month === forMonth,
+    [],
+  )
 
   /** Смена периода: панели и сообщения прошлого месяца закрываем, иначе они путают. */
   const switchPeriod = useCallback(
     (nextYear: number, nextMonth: number) => {
       if (nextYear === year && nextMonth === month) return
+      periodRef.current = { year: nextYear, month: nextMonth }
       setYear(nextYear)
       setMonth(nextMonth)
       setHistory(null)
@@ -266,6 +274,8 @@ export function MonthResultsPage({ user, focus }: { user: SessionUser; focus?: s
   const mayHistory = can(user, 'month_results', 'history')
 
   const load = useCallback(async () => {
+    // Старый обработчик после await мог сохранить замыкание прошлого периода.
+    if (!isCurrentPeriod(year, month)) return
     // Поздний ответ прошлого периода не должен перетереть текущий.
     const seq = ++loadSeqRef.current
     loadAbortRef.current?.abort()
@@ -280,7 +290,7 @@ export function MonthResultsPage({ user, focus }: { user: SessionUser; focus?: s
       if (seq !== loadSeqRef.current || controller.signal.aborted) return
       setState({ status: 'error', message: errorMessage(error) })
     }
-  }, [year, month])
+  }, [isCurrentPeriod, year, month])
 
   useEffect(() => {
     void load()
@@ -422,50 +432,60 @@ export function MonthResultsPage({ user, focus }: { user: SessionUser; focus?: s
 
   const saveReason = async (row: MonthRow) => {
     if (!reasonCode) return
+    const forYear = year
+    const forMonth = month
     setBusy(true)
     setNotice(null)
     try {
       await saveMonthReason(
-        year,
-        month,
+        forYear,
+        forMonth,
         row.client_id,
         row.product_id,
         reasonCode,
         reasonComment.trim() === '' ? null : reasonComment.trim(),
       )
+      if (!isCurrentPeriod(forYear, forMonth)) return
       setEditing(null)
       await load()
     } catch (error) {
-      setNotice(errorMessage(error))
+      if (isCurrentPeriod(forYear, forMonth)) setNotice(errorMessage(error))
     } finally {
       setBusy(false)
     }
   }
 
   const clearReason = async (row: MonthRow) => {
+    const forYear = year
+    const forMonth = month
     setBusy(true)
     setNotice(null)
     try {
-      await clearMonthReason(year, month, row.client_id, row.product_id)
+      await clearMonthReason(forYear, forMonth, row.client_id, row.product_id)
+      if (!isCurrentPeriod(forYear, forMonth)) return
       setEditing(null)
       await load()
     } catch (error) {
-      setNotice(errorMessage(error))
+      if (isCurrentPeriod(forYear, forMonth)) setNotice(errorMessage(error))
     } finally {
       setBusy(false)
     }
   }
 
   const doClose = async () => {
+    const forYear = year
+    const forMonth = month
     setBusy(true)
     setNotice(null)
     try {
-      await closeMonth(year, month)
+      await closeMonth(forYear, forMonth)
+      if (!isCurrentPeriod(forYear, forMonth)) return
       setConfirmClose(false)
       setHistory(null)
       setHistoryOpen(false)
       await load()
     } catch (error) {
+      if (!isCurrentPeriod(forYear, forMonth)) return
       // Панель подтверждения убираем: причина отказа видна в сообщении под ней.
       setConfirmClose(false)
       setNotice(errorMessage(error))
@@ -476,17 +496,20 @@ export function MonthResultsPage({ user, focus }: { user: SessionUser; focus?: s
 
   const doReopen = async () => {
     if (reopenReason.trim() === '') return
+    const forYear = year
+    const forMonth = month
     setBusy(true)
     setNotice(null)
     try {
-      await reopenMonth(year, month, reopenReason.trim())
+      await reopenMonth(forYear, forMonth, reopenReason.trim())
+      if (!isCurrentPeriod(forYear, forMonth)) return
       setReopenOpen(false)
       setReopenReason('')
       setHistory(null)
       setHistoryOpen(false)
       await load()
     } catch (error) {
-      setNotice(errorMessage(error))
+      if (isCurrentPeriod(forYear, forMonth)) setNotice(errorMessage(error))
     } finally {
       setBusy(false)
     }
@@ -503,11 +526,14 @@ export function MonthResultsPage({ user, focus }: { user: SessionUser; focus?: s
       )
       return
     }
+    const forYear = year
+    const forMonth = month
     setBusy(true)
     setNotice(null)
     try {
       const period = hasYear ? { year: Number(uploadYear), month: Number(uploadMonth) } : undefined
       const outcome = await uploadImport('sales', uploadFile, period)
+      if (!isCurrentPeriod(forYear, forMonth)) return
       setUploadOpen(false)
       setUploadFile(null)
       setUploadSeq((value) => value + 1)
@@ -518,7 +544,7 @@ export function MonthResultsPage({ user, focus }: { user: SessionUser; focus?: s
       )
       await load()
     } catch (error) {
-      setNotice(errorMessage(error))
+      if (isCurrentPeriod(forYear, forMonth)) setNotice(errorMessage(error))
     } finally {
       setBusy(false)
     }
@@ -529,24 +555,33 @@ export function MonthResultsPage({ user, focus }: { user: SessionUser; focus?: s
       setHistoryOpen(false)
       return
     }
+    const forYear = year
+    const forMonth = month
     setHistoryOpen(true)
     if (history !== null) return
     try {
-      setHistory(await fetchMonthHistory(year, month))
+      const rows = await fetchMonthHistory(forYear, forMonth)
+      if (!isCurrentPeriod(forYear, forMonth)) return
+      setHistory(rows)
     } catch (error) {
+      if (!isCurrentPeriod(forYear, forMonth)) return
       setHistoryOpen(false)
       setNotice(errorMessage(error))
     }
   }
 
   const createDrafts = async () => {
+    const forYear = year
+    const forMonth = month
     setBusy(true)
     setNotice(null)
     setTransferResult(null)
     try {
-      setTransferResult(await createTransferDrafts(year, month))
+      const result = await createTransferDrafts(forYear, forMonth)
+      if (!isCurrentPeriod(forYear, forMonth)) return
+      setTransferResult(result)
     } catch (error) {
-      setNotice(errorMessage(error))
+      if (isCurrentPeriod(forYear, forMonth)) setNotice(errorMessage(error))
     } finally {
       setBusy(false)
     }
@@ -554,6 +589,8 @@ export function MonthResultsPage({ user, focus }: { user: SessionUser; focus?: s
 
   const saveDecision = async () => {
     if (decisionCode === '') return
+    const forYear = year
+    const forMonth = month
     const [targetYear, targetMonth] = decisionTarget.split('-').map(Number)
     const payload: MonthDecisionIn = {
       decision: decisionCode as MonthDecisionIn['decision'],
@@ -566,20 +603,24 @@ export function MonthResultsPage({ user, focus }: { user: SessionUser; focus?: s
     setBusy(true)
     setNotice(null)
     try {
-      await setMonthDecision(year, month, payload)
+      await setMonthDecision(forYear, forMonth, payload)
+      if (!isCurrentPeriod(forYear, forMonth)) return
       await load()
     } catch (error) {
-      setNotice(errorMessage(error))
+      if (isCurrentPeriod(forYear, forMonth)) setNotice(errorMessage(error))
     } finally {
       setBusy(false)
     }
   }
 
   const match = async (row: MonthUnmatched, productId: string) => {
+    const forYear = year
+    const forMonth = month
     setBusy(true)
     setNotice(null)
     try {
-      const outcome = await matchMonthRow(year, month, row.id, productId)
+      const outcome = await matchMonthRow(forYear, forMonth, row.id, productId)
+      if (!isCurrentPeriod(forYear, forMonth)) return
       setNotice(
         outcome.matched > 0
           ? `Сопоставлено строк: ${outcome.matched}. Осталось в очереди: ${outcome.remaining}`
@@ -587,7 +628,7 @@ export function MonthResultsPage({ user, focus }: { user: SessionUser; focus?: s
       )
       await load()
     } catch (error) {
-      setNotice(errorMessage(error))
+      if (isCurrentPeriod(forYear, forMonth)) setNotice(errorMessage(error))
     } finally {
       setBusy(false)
     }
@@ -1049,8 +1090,9 @@ export function MonthResultsPage({ user, focus }: { user: SessionUser; focus?: s
             <div className="unmatched-box" data-testid="unmatched-box">
               <h2>Не сопоставлено с номенклатурой: {result.unmatched.length}</h2>
               <p className="hint">
-                Эти строки файла не попали в итоги. Сопоставьте их — выбор запомнится для следующих
-                месяцев. Пока очередь не пуста, месяц нельзя закрыть.
+                {result.status === 'closed'
+                  ? 'Месяц закрыт — сопоставлять строки уже нельзя. Откройте месяц заново, чтобы разобрать очередь.'
+                  : 'Эти строки файла не попали в итоги. Сопоставьте их — выбор запомнится для следующих месяцев. Пока очередь не пуста, месяц нельзя закрыть.'}
               </p>
               <div className="table-scroll">
                 <table>
@@ -1068,7 +1110,7 @@ export function MonthResultsPage({ user, focus }: { user: SessionUser; focus?: s
                         key={row.id}
                         row={row}
                         products={products}
-                        busy={busy || !mayMatch}
+                        busy={busy || !mayMatch || result.status === 'closed'}
                         onMatch={(productId) => void match(row, productId)}
                       />
                     ))}

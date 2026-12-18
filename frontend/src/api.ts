@@ -2094,6 +2094,30 @@ export function addTaskReport(
   })
 }
 
+/** Отчёт вместе с файлами: один multipart-запрос, чтобы финальный отчёт
+ *  не закрыл задачу до загрузки вложений. */
+export function addTaskReportWithFiles(
+  taskId: string,
+  payload: {
+    kind: 'interim' | 'final'
+    text: string
+    progress: number
+    step_id?: string | null
+  },
+  files: File[],
+): Promise<TaskDetail> {
+  const form = new FormData()
+  form.append('kind', payload.kind)
+  form.append('text', payload.text)
+  form.append('progress', String(payload.progress))
+  if (payload.step_id) form.append('step_id', payload.step_id)
+  for (const file of files) form.append('files', file)
+  return request<TaskDetail>(`/api/v1/tasks/${taskId}/reports/with-files`, {
+    method: 'POST',
+    body: form,
+  })
+}
+
 export function uploadTaskReportFile(
   taskId: string,
   reportId: string,

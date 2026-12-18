@@ -54,6 +54,41 @@ const ACTION_ORDER = [
   'delete',
 ]
 
+/**
+ * Действия, которые backend разрешает с охватом «только свои».
+ * Остальные — общая работа отдела: own для них отклоняется с 400.
+ * Ключи и состав синхронизированы с backend permissions.OWN_ACTIONS.
+ */
+export const OWN_ACTIONS: Record<string, readonly string[]> = {
+  sales_plans: ['view', 'edit', 'submit', 'delete'],
+  corrections: ['view', 'propose'],
+  monthly_plan: ['view', 'edit'],
+  month_results: ['view', 'reasons'],
+  plan_fact: ['view'],
+  tasks: ['view'],
+  journal: ['view'],
+}
+
+/** Что в draft нельзя отправить с охватом own. */
+export function ownScopeConflicts(
+  rights: Record<string, BlockRights>,
+  blocks: NonNullable<AccessPayload['blocks']>,
+): string[] {
+  const conflicts: string[] = []
+  for (const block of blocks) {
+    const current = rights[block.key]
+    if (!current || current.scope !== 'own') continue
+    const allowed = OWN_ACTIONS[block.key] ?? []
+    const shared = current.actions.filter((action) => !allowed.includes(action))
+    if (shared.length === 0) continue
+    const titles = shared.map(
+      (action) => block.actions.find((candidate) => candidate.key === action)?.title ?? action,
+    )
+    conflicts.push(`«${block.title}»: ${titles.join(', ')}`)
+  }
+  return conflicts
+}
+
 function cloneRights(level: AccessLevel): Record<string, BlockRights> {
   return Object.fromEntries(
     Object.entries(level.rights).map(([block, rights]) => [
@@ -597,6 +632,15 @@ function RightsTab({ access, busy, setBusy, setError, setNotice, reload }: Right
 
   const save = async () => {
     if (!level) return
+    const conflicts = ownScopeConflicts(draft, access?.blocks ?? [])
+    if (conflicts.length > 0) {
+      setNotice('')
+      setError(
+        `Нельзя сохранить права с охватом «только свои»: ${conflicts.join('; ')}. ` +
+          'Снимите общие действия или выберите охват «все».',
+      )
+      return
+    }
     setBusy(true)
     setError('')
     try {
@@ -612,6 +656,7 @@ function RightsTab({ access, busy, setBusy, setError, setNotice, reload }: Right
   }
 
   if (!access) return <p className="hint">Загрузка прав…</p>
+  const ownConflicts = ownScopeConflicts(draft, access.blocks)
 
   return (
     <div className="access-layout">
@@ -678,11 +723,17 @@ function RightsTab({ access, busy, setBusy, setError, setNotice, reload }: Right
             })}
           </section>
         ))}
+        {ownConflicts.length > 0 ? (
+          <p className="hint warn" role="alert" data-testid="own-scope-conflict">
+            С охватом «только свои» нельзя сохранить общие действия: {ownConflicts.join('; ')}.
+            Снимите их или выберите охват «все».
+          </p>
+        ) : null}
         <div className="toolbar">
           <button
             type="button"
             className="primary"
-            disabled={busy || !dirty}
+            disabled={busy || !dirty || ownConflicts.length > 0}
             onClick={() => void save()}
           >
             Сохранить права

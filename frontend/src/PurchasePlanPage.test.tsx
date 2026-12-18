@@ -825,6 +825,50 @@ describe('PurchasePlanPage', () => {
     expect(putIndex).toBeLessThan(ackIndex)
   })
 
+  it.each([
+    {
+      state: 'missing' as const,
+      title: 'Годовой план продаж ещё не согласован финально — потребность появится позже',
+    },
+    {
+      state: 'revision' as const,
+      title: 'Годовой план продаж пересматривается — потребность показана по последней версии',
+    },
+  ])('не даёт отправить черновик при annual_state=$state (source.state)', async ({ state, title }) => {
+    mockApi(routes([plan({ source: { ...plan().source, state, title } })]))
+    render(<PurchasePlanPage user={DIRECTOR} />)
+
+    expect(await screen.findByTestId('purchase-status')).toHaveTextContent('Черновик')
+    const submit = screen.getByRole('button', { name: 'Отправить на согласование' })
+    expect(submit).toBeDisabled()
+    expect(submit).toHaveAttribute('title', title)
+  })
+
+  it('не даёт утвердить план на проверке, пока годовой план пересматривается', async () => {
+    const title = 'Годовой план продаж пересматривается — показана последняя версия'
+    mockApi(
+      routes(
+        [
+          plan({
+            status: 'on_review',
+            status_title: 'На проверке',
+            source: { ...plan().source, state: 'revision', title },
+          }),
+        ],
+        { 'POST /api/v1/purchase-plans/plan-1/approve': { body: plan({ status: 'approved' }) } },
+      ),
+    )
+    render(<PurchasePlanPage user={EXECUTIVE} />)
+
+    expect(await screen.findByTestId('purchase-status')).toHaveTextContent('На проверке')
+    const approve = screen.getByRole('button', { name: 'Утвердить' })
+    expect(approve).toBeDisabled()
+    expect(approve).toHaveAttribute('title', title)
+    // Вернуть на доработку по-прежнему можно: это не согласование старого снимка.
+    expect(screen.getByRole('button', { name: 'Вернуть на доработку' })).toBeEnabled()
+    expect(calls().some((url) => url.includes('/approve'))).toBe(false)
+  })
+
   it('при смене года с несохранёнными строками сначала сохраняет план', async () => {
     const user = userEvent.setup()
     mockApi(

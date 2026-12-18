@@ -410,14 +410,21 @@ def _resolve_plan_item(
     product_id: uuid.UUID,
     plan_item_id: uuid.UUID | None,
     day: date,
+    *,
+    preserve_link_id: uuid.UUID | None = None,
 ) -> uuid.UUID | None:
-    """Проверить ссылку на строку плана: то же сырьё и подходящий год."""
+    """Проверить ссылку на строку плана: то же сырьё и подходящий год.
+
+    ``preserve_link_id`` — уже сохранённая у этой же строки поступления ссылка.
+    Её можно оставить и после возврата плана в работу; новая или изменённая
+    ссылка по-прежнему требует утверждённого плана.
+    """
     if plan_item_id is None:
         return None
     link = _lock_plan_item(db, plan_item_id)
     if link is None:
         raise ValueError("Строка плана закупок не найдена — обновите карточку")
-    if link.plan.status != "approved":
+    if link.plan.status != "approved" and link.id != preserve_link_id:
         raise ValueError(
             "Строка плана закупок ещё не утверждена: привязать поступление можно "
             "только к утверждённому плану"
@@ -430,15 +437,45 @@ def _resolve_plan_item(
 
 
 def _items_expenses_payments(
-    db: Session, batch: Batch, payload: BatchCreate, *, with_items: bool = True
+    db: Session,
+    batch: Batch,
+    payload: BatchCreate,
+    *,
+    with_items: bool = True,
+    previous_items: dict[uuid.UUID, BatchItem] | None = None,
 ) -> None:
     """Наполнить партию строками, общими расходами и валютными платежами."""
+    available_previous = dict(previous_items or {})
     for item in payload.items if with_items else []:
         product = _resolve_product(
             db, item.product_code, item.product_name, item.product_kind, item.unit
         )
+        previous = available_previous.pop(item.id, None) if item.id is not None else None
+        if previous is None and item.id is None:
+            # Старый клиент не присылает id строк. Для одной однозначной пары
+            # «то же сырьё + та же ссылка» считаем строку существующей; лишняя
+            # новая строка такую пару уже не получит и требует approved-план.
+            candidates = [
+                row
+                for row in available_previous.values()
+                if row.product_id == product.id
+                and row.purchase_plan_item_id == item.purchase_plan_item_id
+            ]
+            if len(candidates) == 1:
+                previous = available_previous.pop(candidates[0].id)
+        preserve_link_id = (
+            previous.purchase_plan_item_id
+            if previous is not None
+            and previous.product_id == product.id
+            and previous.purchase_plan_item_id == item.purchase_plan_item_id
+            else None
+        )
         plan_item_id = _resolve_plan_item(
-            db, product.id, item.purchase_plan_item_id, batch.batch_date
+            db,
+            product.id,
+            item.purchase_plan_item_id,
+            batch.batch_date,
+            preserve_link_id=preserve_link_id,
         )
         db.add(
             BatchItem(
@@ -593,6 +630,7 @@ def update_batch(db: Session, batch_id: uuid.UUID, payload: BatchCreate) -> Batc
     batch.current_exchange_rate = rate
     batch.comment = payload.comment
 
+    previous_items = {item.id: item for item in batch.items} if not cleared else None
     if not cleared:
         for item in list(batch.items):
             db.delete(item)
@@ -601,7 +639,13 @@ def update_batch(db: Session, batch_id: uuid.UUID, payload: BatchCreate) -> Batc
     for payment in list(batch.payments):
         db.delete(payment)
     db.flush()
-    _items_expenses_payments(db, batch, payload, with_items=not cleared)
+    _items_expenses_payments(
+        db,
+        batch,
+        payload,
+        with_items=not cleared,
+        previous_items=previous_items,
+    )
     if cleared:
         # Строки растаможенной партии не пересоздаются: ссылки на план меняем по id.
         _update_plan_links(db, batch, payload)
