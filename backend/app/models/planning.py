@@ -279,6 +279,123 @@ class PurchasePlanItem(Base):
     country: Mapped[Country] = relationship(lazy="joined")
 
 
+class PurchasePlanTemplate(Base):
+    """Шаблон разложения позиции плана продаж на сырьё.
+
+    Карточка одна на позицию продаж. Конкретный состав хранится в неизменяемых
+    версиях; активная версия выбрана числом ``active_version``. Шаблон не
+    привязан к году или конкретному плану закупок.
+    """
+
+    __tablename__ = "purchase_plan_templates"
+    __table_args__ = (
+        UniqueConstraint("sales_product_id", name="purchase_plan_template_sales_product"),
+        CheckConstraint("active_version > 0", name="active_version_positive"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    sales_product_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid,
+        ForeignKey("products.id", ondelete="RESTRICT"),
+        nullable=False,
+        comment="Позиция плана продаж, для которой хранится шаблон",
+    )
+    active_version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    created_by_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("users.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now()
+    )
+
+    sales_product: Mapped[Product] = relationship(foreign_keys=[sales_product_id], lazy="joined")
+    created_by: Mapped[User] = relationship(foreign_keys=[created_by_id], lazy="joined")
+    versions: Mapped[list[PurchasePlanTemplateVersion]] = relationship(
+        back_populates="template",
+        cascade="all, delete-orphan",
+        order_by="PurchasePlanTemplateVersion.version",
+    )
+
+
+class PurchasePlanTemplateVersion(Base):
+    """Неизменяемая версия состава шаблона."""
+
+    __tablename__ = "purchase_plan_template_versions"
+    __table_args__ = (
+        UniqueConstraint("template_id", "version", name="purchase_plan_template_version_number"),
+        CheckConstraint("version > 0", name="version_positive"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    template_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid,
+        ForeignKey("purchase_plan_templates.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    version: Mapped[int] = mapped_column(Integer, nullable=False)
+    created_by_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("users.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    source_plan_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("purchase_plans.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    source_plan_year: Mapped[int] = mapped_column(Integer, nullable=False)
+
+    template: Mapped[PurchasePlanTemplate] = relationship(back_populates="versions")
+    created_by: Mapped[User] = relationship(foreign_keys=[created_by_id], lazy="joined")
+    source_plan: Mapped[PurchasePlan | None] = relationship(foreign_keys=[source_plan_id])
+    items: Mapped[list[PurchasePlanTemplateItem]] = relationship(
+        back_populates="version",
+        cascade="all, delete-orphan",
+        order_by="PurchasePlanTemplateItem.sort_order",
+    )
+
+
+class PurchasePlanTemplateItem(Base):
+    """Строка версии шаблона: сырьё, страна и коэффициент."""
+
+    __tablename__ = "purchase_plan_template_items"
+    __table_args__ = (CheckConstraint("norm > 0", name="norm_positive"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    version_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid,
+        ForeignKey("purchase_plan_template_versions.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    alternative_of_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid,
+        ForeignKey("purchase_plan_template_items.id", ondelete="CASCADE"),
+        nullable=True,
+        index=True,
+        comment="Основная строка шаблона, которую закрывает альтернатива",
+    )
+    product_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("products.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    country_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("countries.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    norm: Mapped[Decimal] = mapped_column(
+        Numeric(15, 4),
+        nullable=False,
+        comment="Коэффициент: единиц сырья на единицу позиции плана продаж",
+    )
+    sort_order: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+
+    version: Mapped[PurchasePlanTemplateVersion] = relationship(back_populates="items")
+    product: Mapped[Product] = relationship(foreign_keys=[product_id], lazy="joined")
+    country: Mapped[Country] = relationship(lazy="joined")
+
+
 class PurchasePlanSourceEvent(Base):
     """Принятое к сведению изменение плана продаж.
 

@@ -8,6 +8,8 @@ import type {
   PurchasePlanItem,
   PurchasePlanPosition,
   PurchasePlanSignal,
+  PurchasePlanTemplate,
+  PurchasePlanTemplateSummary,
   SessionUser,
 } from './api'
 import { mockApi } from './apiMock'
@@ -73,6 +75,121 @@ const POSITION: PurchasePlanPosition = {
   decomposed: true,
   status: 'ok',
   changed: false,
+}
+
+const TEMPLATE_SUMMARY: PurchasePlanTemplateSummary = {
+  version: 1,
+  created_at: '2026-12-19T10:00:00Z',
+  created_by_name: 'Директор по закупкам (демо)',
+  row_count: 2,
+  alternative_count: 1,
+}
+
+const TEMPLATE: PurchasePlanTemplate = {
+  id: 'template-1',
+  sales_product_id: 'fin-1',
+  active_version: {
+    id: 'template-version-2',
+    version: 2,
+    created_at: '2026-12-20T11:00:00Z',
+    created_by_name: 'Директор по закупкам (демо)',
+    source_plan_id: 'plan-1',
+    source_plan_year: YEAR,
+    items: [
+      {
+        id: 'template-main',
+        alternative_of_id: null,
+        product_id: 'raw-1',
+        product_code: 'RAW-1',
+        product_name: 'Орех грецкий, вес',
+        product_unit: 'кг',
+        product_kind: 'raw',
+        product_is_active: true,
+        country_id: 'th-1',
+        country_name: 'Таиланд',
+        country_is_active: true,
+        norm: '0.4321',
+      },
+      {
+        id: 'template-alt',
+        alternative_of_id: 'template-main',
+        product_id: 'raw-2',
+        product_code: 'RAW-2',
+        product_name: 'Кокосовая стружка',
+        product_unit: 'кг',
+        product_kind: 'raw',
+        product_is_active: true,
+        country_id: 'cn-1',
+        country_name: 'Китай',
+        country_is_active: true,
+        norm: '0.2500',
+      },
+    ],
+  },
+  history: [
+    {
+      id: 'template-version-2',
+      version: 2,
+      created_at: '2026-12-20T11:00:00Z',
+      created_by_name: 'Директор по закупкам (демо)',
+      source_plan_id: 'plan-1',
+      source_plan_year: YEAR,
+      items: [
+        {
+          id: 'template-main',
+          alternative_of_id: null,
+          product_id: 'raw-1',
+          product_code: 'RAW-1',
+          product_name: 'Орех грецкий, вес',
+          product_unit: 'кг',
+          product_kind: 'raw',
+          product_is_active: true,
+          country_id: 'th-1',
+          country_name: 'Таиланд',
+          country_is_active: true,
+          norm: '0.4321',
+        },
+        {
+          id: 'template-alt',
+          alternative_of_id: 'template-main',
+          product_id: 'raw-2',
+          product_code: 'RAW-2',
+          product_name: 'Кокосовая стружка',
+          product_unit: 'кг',
+          product_kind: 'raw',
+          product_is_active: true,
+          country_id: 'cn-1',
+          country_name: 'Китай',
+          country_is_active: true,
+          norm: '0.2500',
+        },
+      ],
+    },
+    {
+      id: 'template-version-1',
+      version: 1,
+      created_at: '2026-12-19T10:00:00Z',
+      created_by_name: 'Директор по закупкам (демо)',
+      source_plan_id: 'plan-0',
+      source_plan_year: YEAR - 1,
+      items: [
+        {
+          id: 'old-main',
+          alternative_of_id: null,
+          product_id: 'raw-1',
+          product_code: 'RAW-1',
+          product_name: 'Орех грецкий, вес',
+          product_unit: 'кг',
+          product_kind: 'raw',
+          product_is_active: true,
+          country_id: 'th-1',
+          country_name: 'Таиланд',
+          country_is_active: true,
+          norm: '0.1234',
+        },
+      ],
+    },
+  ],
 }
 
 function plan(overrides: Partial<PurchasePlan> = {}): PurchasePlan {
@@ -834,15 +951,18 @@ describe('PurchasePlanPage', () => {
       state: 'revision' as const,
       title: 'Годовой план продаж пересматривается — потребность показана по последней версии',
     },
-  ])('не даёт отправить черновик при annual_state=$state (source.state)', async ({ state, title }) => {
-    mockApi(routes([plan({ source: { ...plan().source, state, title } })]))
-    render(<PurchasePlanPage user={DIRECTOR} />)
+  ])(
+    'не даёт отправить черновик при annual_state=$state (source.state)',
+    async ({ state, title }) => {
+      mockApi(routes([plan({ source: { ...plan().source, state, title } })]))
+      render(<PurchasePlanPage user={DIRECTOR} />)
 
-    expect(await screen.findByTestId('purchase-status')).toHaveTextContent('Черновик')
-    const submit = screen.getByRole('button', { name: 'Отправить на согласование' })
-    expect(submit).toBeDisabled()
-    expect(submit).toHaveAttribute('title', title)
-  })
+      expect(await screen.findByTestId('purchase-status')).toHaveTextContent('Черновик')
+      const submit = screen.getByRole('button', { name: 'Отправить на согласование' })
+      expect(submit).toBeDisabled()
+      expect(submit).toHaveAttribute('title', title)
+    },
+  )
 
   it('не даёт утвердить план на проверке, пока годовой план пересматривается', async () => {
     const title = 'Годовой план продаж пересматривается — показана последняя версия'
@@ -1084,5 +1204,132 @@ describe('PurchasePlanPage', () => {
     expect(screen.getByTestId('purchase-table')).toBeInTheDocument()
     expect(screen.queryByTestId('consumption-view')).toBeNull()
     expect(screen.getByLabelText('Коэффициент FIN-1 1')).toHaveValue('1,5')
+  })
+
+  it('предлагает шаблон пустой позиции, показывает состав и применяет его', async () => {
+    const user = userEvent.setup()
+    const empty = plan({
+      positions: [{ ...POSITION, decomposed: false, template: TEMPLATE_SUMMARY }],
+      items: [],
+    })
+    const appliedItem = planItem({
+      id: 'item-new',
+      alternative_of_id: null,
+      quantity: '225.000',
+      norm: '0.7500',
+      price_rub: null,
+      notes: null,
+      fact_quantity: '0',
+      fact_share: '0',
+      fact_months: [],
+      used_quantity: '0',
+      used_months: [],
+      carry_forward: '0',
+      schedule: [],
+    })
+    const applied = plan({
+      positions: [{ ...POSITION, decomposed: true, template: TEMPLATE_SUMMARY }],
+      items: [appliedItem],
+    })
+    mockApi(
+      routes([empty], {
+        '/api/v1/purchase-plan-templates/fin-1': { body: TEMPLATE },
+        'POST /api/v1/purchase-plans/plan-1/positions/fin-1/apply-template': {
+          body: applied,
+        },
+      }),
+    )
+    render(<PurchasePlanPage user={DIRECTOR} />)
+
+    expect(await screen.findByTestId('template-badge-FIN-1')).toHaveTextContent(
+      'шаблон v1 · 2 стр. · альтернатив: 1',
+    )
+    expect(screen.getByTestId('template-apply-FIN-1')).toHaveTextContent('Применить шаблон')
+
+    await user.click(screen.getByTestId('template-toggle-FIN-1'))
+    const panel = await screen.findByTestId('template-panel')
+    expect(panel).toHaveTextContent('RAW-1 · Орех грецкий, вес')
+    expect(panel).toHaveTextContent('альтернатива к «Орех грецкий, вес»')
+    expect(panel).toHaveTextContent('RAW-2 · Кокосовая стружка')
+    expect(panel).toHaveTextContent('История версий (1)')
+    expect(panel).toHaveTextContent('0,4321')
+    expect(panel).toHaveTextContent('0,1234')
+    expect(panel).toHaveTextContent('Цена, количество и примечания в шаблон не входят')
+
+    await user.click(screen.getByTestId('template-apply-FIN-1'))
+    expect(await screen.findByTestId('template-notice')).toHaveTextContent(
+      'Шаблон применён к позиции «Смесь ореховая, 100 гр»',
+    )
+    const applyCall = (
+      fetch as unknown as { mock: { calls: [string, RequestInit?][] } }
+    ).mock.calls.find(([url]) => url.includes('/positions/fin-1/apply-template'))
+    expect(applyCall?.[1]?.method).toBe('POST')
+    expect(await screen.findByLabelText('Коэффициент FIN-1 1')).toHaveValue('0,75')
+    expect(screen.getByLabelText('Цена FIN-1 1')).toHaveValue('')
+    expect(screen.queryByTestId('template-apply-FIN-1')).toBeNull()
+    expect(screen.getByTestId('template-save-FIN-1')).toHaveTextContent('Обновить шаблон')
+  })
+
+  it('обновляет шаблон только явным действием и показывает новую версию', async () => {
+    const user = userEvent.setup()
+    const filled = plan({
+      positions: [{ ...POSITION, template: TEMPLATE_SUMMARY }],
+    })
+    const changedItem = planItem({ quantity: '60.000', norm: '0.2000' })
+    const updated = plan({
+      positions: [
+        {
+          ...POSITION,
+          template: { ...TEMPLATE_SUMMARY, version: 2 },
+        },
+      ],
+      items: [changedItem],
+    })
+    mockApi(
+      routes([filled], {
+        'PUT /api/v1/purchase-plans/plan-1/items': { body: updated },
+        'POST /api/v1/purchase-plans/plan-1/positions/fin-1/template': { body: updated },
+      }),
+    )
+    render(<PurchasePlanPage user={DIRECTOR} />)
+
+    expect(await screen.findByTestId('template-badge-FIN-1')).toHaveTextContent('шаблон v1')
+    const coefficient = await screen.findByLabelText('Коэффициент FIN-1 1')
+    await user.clear(coefficient)
+    await user.type(coefficient, '0.2')
+    expect(screen.getByTestId('quantity-item-1')).toHaveTextContent('60')
+    await user.click(screen.getByTestId('template-save-FIN-1'))
+
+    expect(await screen.findByTestId('template-notice')).toHaveTextContent(
+      'Шаблон обновлён: версия 2',
+    )
+    expect(putBodies().some((body) => body.includes('"norm":"0.2"'))).toBe(true)
+    const saveCall = (
+      fetch as unknown as { mock: { calls: [string, RequestInit?][] } }
+    ).mock.calls.find(([url]) => url.includes('/positions/fin-1/template'))
+    expect(saveCall?.[1]?.method).toBe('POST')
+    expect(screen.getByTestId('template-badge-FIN-1')).toHaveTextContent('шаблон v2')
+    expect(calls().some((url) => url.includes('/apply-template'))).toBe(false)
+  })
+
+  it('сообщает, что обычное сохранение запомнило новый шаблон', async () => {
+    const user = userEvent.setup()
+    const filled = plan()
+    const remembered = plan({
+      positions: [{ ...POSITION, template: TEMPLATE_SUMMARY }],
+    })
+    mockApi(
+      routes([filled], {
+        'PUT /api/v1/purchase-plans/plan-1/items': { body: remembered },
+      }),
+    )
+    render(<PurchasePlanPage user={DIRECTOR} />)
+
+    await screen.findByTestId('purchase-status')
+    await user.click(screen.getByRole('button', { name: 'Сохранить' }))
+    expect(await screen.findByTestId('template-notice')).toHaveTextContent(
+      'Шаблон сохранён для позиции «Смесь ореховая, 100 гр»',
+    )
+    expect(calls().some((url) => url.includes('/positions/fin-1/template'))).toBe(false)
   })
 })

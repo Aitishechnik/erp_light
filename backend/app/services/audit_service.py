@@ -74,6 +74,15 @@ CATALOG: dict[str, EventSpec] = {
         "Изменены строки плана закупок", "critical", "purchase_plan"
     ),
     "purchase_plan.approved": EventSpec("План закупок утверждён", "critical", "purchase_plan"),
+    "purchase_plan.template_created": EventSpec(
+        "Создан шаблон разложения плана закупок", "info", "purchase_plan"
+    ),
+    "purchase_plan.template_updated": EventSpec(
+        "Обновлён шаблон разложения плана закупок", "info", "purchase_plan"
+    ),
+    "purchase_plan.template_applied": EventSpec(
+        "Шаблон применён к позиции плана закупок", "info", "purchase_plan"
+    ),
     "purchase_plan.revision_needed": EventSpec(
         "Нужен пересмотр плана закупок", "critical", "purchase_plan"
     ),

@@ -244,6 +244,48 @@ class PurchasePlanItemOut(BaseModel):
     schedule: list[PurchasePlanScheduleEntryOut]
 
 
+class PurchasePlanTemplateSummaryOut(BaseModel):
+    """Краткие сведения об активной версии шаблона для карточки позиции."""
+
+    version: int
+    created_at: datetime
+    created_by_name: str
+    row_count: int
+    alternative_count: int
+
+
+class PurchasePlanTemplateItemOut(BaseModel):
+    id: uuid.UUID
+    alternative_of_id: uuid.UUID | None = None
+    product_id: uuid.UUID
+    product_code: str
+    product_name: str
+    product_unit: str
+    product_kind: str
+    product_is_active: bool
+    country_id: uuid.UUID
+    country_name: str
+    country_is_active: bool
+    norm: Decimal
+
+
+class PurchasePlanTemplateVersionOut(BaseModel):
+    id: uuid.UUID
+    version: int
+    created_at: datetime
+    created_by_name: str
+    source_plan_id: uuid.UUID | None = None
+    source_plan_year: int
+    items: list[PurchasePlanTemplateItemOut]
+
+
+class PurchasePlanTemplateOut(BaseModel):
+    id: uuid.UUID
+    sales_product_id: uuid.UUID
+    active_version: PurchasePlanTemplateVersionOut
+    history: list[PurchasePlanTemplateVersionOut]
+
+
 class PurchasePlanPositionOut(BaseModel):
     """Позиция годового плана продаж и её ручная разузловка на сырьё."""
 
@@ -260,6 +302,7 @@ class PurchasePlanPositionOut(BaseModel):
     decomposed: bool
     status: str = Field(description="ok | added | removed | orphan")
     changed: bool
+    template: PurchasePlanTemplateSummaryOut | None = None
 
 
 class PurchasePlanChangeOut(BaseModel):

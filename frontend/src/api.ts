@@ -445,6 +445,48 @@ export type PurchasePlanPosition = {
   decomposed: boolean
   status: 'ok' | 'added' | 'removed' | 'orphan'
   changed: boolean
+  /** Активный шаблон разложения; null или отсутствует — шаблона ещё нет. */
+  template?: PurchasePlanTemplateSummary | null
+}
+
+export type PurchasePlanTemplateSummary = {
+  version: number
+  created_at: string
+  created_by_name: string
+  row_count: number
+  alternative_count: number
+}
+
+export type PurchasePlanTemplateItem = {
+  id: string
+  alternative_of_id: string | null
+  product_id: string
+  product_code: string
+  product_name: string
+  product_unit: string
+  product_kind: string
+  product_is_active: boolean
+  country_id: string
+  country_name: string
+  country_is_active: boolean
+  norm: string
+}
+
+export type PurchasePlanTemplateVersion = {
+  id: string
+  version: number
+  created_at: string
+  created_by_name: string
+  source_plan_id: string | null
+  source_plan_year: number
+  items: PurchasePlanTemplateItem[]
+}
+
+export type PurchasePlanTemplate = {
+  id: string
+  sales_product_id: string
+  active_version: PurchasePlanTemplateVersion
+  history: PurchasePlanTemplateVersion[]
 }
 
 export type PurchasePlanChange = {
@@ -1530,6 +1572,30 @@ export function savePurchasePlanItems(
     method: 'PUT',
     body: JSON.stringify({ items, version }),
   })
+}
+
+export function fetchPurchasePlanTemplate(salesProductId: string): Promise<PurchasePlanTemplate> {
+  return request<PurchasePlanTemplate>(`/api/v1/purchase-plan-templates/${salesProductId}`)
+}
+
+export function savePurchasePlanTemplate(
+  planId: string,
+  salesProductId: string,
+): Promise<PurchasePlan> {
+  return request<PurchasePlan>(
+    `/api/v1/purchase-plans/${planId}/positions/${salesProductId}/template`,
+    { method: 'POST' },
+  )
+}
+
+export function applyPurchasePlanTemplate(
+  planId: string,
+  salesProductId: string,
+): Promise<PurchasePlan> {
+  return request<PurchasePlan>(
+    `/api/v1/purchase-plans/${planId}/positions/${salesProductId}/apply-template`,
+    { method: 'POST' },
+  )
 }
 
 export function submitPurchasePlan(planId: string): Promise<PurchasePlan> {

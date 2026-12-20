@@ -1,6 +1,7 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   acknowledgePurchasePlanSource,
+  applyPurchasePlanTemplate,
   approvePurchasePlan,
   type Country,
   can,
@@ -10,6 +11,7 @@ import {
   fetchCountries,
   fetchProducts,
   fetchPurchasePlans,
+  fetchPurchasePlanTemplate,
   formatDate,
   formatMoney,
   formatQuantity,
@@ -21,16 +23,19 @@ import {
   type PurchasePlanMonth,
   type PurchasePlanPosition,
   type PurchasePlanSourceEvent,
+  type PurchasePlanTemplate,
   rejectPurchasePlan,
   reopenPurchasePlan,
   requestPurchasePlanRevision,
   type SessionUser,
   savePurchasePlanItems,
+  savePurchasePlanTemplate,
   submitPurchasePlan,
 } from './api'
 import { PageHelp } from './PageHelp'
 import { PurchaseConsumptionView } from './PurchaseConsumptionView'
 import { PurchasePlanHistory } from './PurchasePlanHistory'
+import { PurchasePlanTemplatePanel } from './PurchasePlanTemplatePanel'
 import { SearchSelect, type SearchSelectOption } from './SearchSelect'
 
 const QTY_PATTERN = /^\d+(?:[.,]\d{1,3})?$/
@@ -647,6 +652,24 @@ function draftsFromPlan(plan: PurchasePlan): DraftRow[] {
   })
 }
 
+/** Все строки позиции заполнены настолько, чтобы сохранить из них шаблон. */
+function rowsAreComplete(rows: DraftRow[]): boolean {
+  if (rows.length === 0) return false
+  return rows.every((row) => {
+    const norm = normalize(row.norm)
+    const quantity = normalize(row.quantity)
+    return (
+      row.productId !== '' &&
+      row.countryId !== '' &&
+      norm !== '' &&
+      NORM_PATTERN.test(norm) &&
+      Number(norm) > 0 &&
+      QTY_PATTERN.test(quantity) &&
+      Number(quantity) > 0
+    )
+  })
+}
+
 function changeLabel(change: PurchasePlanChange): string {
   if (change.kind === 'added') return 'новая позиция'
   if (change.kind === 'removed') return 'позиция убрана'
@@ -751,6 +774,12 @@ export function PurchasePlanPage({ user, focus }: { user: SessionUser; focus?: s
   const [rejectReason, setRejectReason] = useState('')
   const [showChanges, setShowChanges] = useState(false)
   const [flashId, setFlashId] = useState<string | null>(null)
+  const [notice, setNotice] = useState<string | null>(null)
+  /** Раскрытый шаблон одной позиции: состав и история версий. */
+  const [templatePreview, setTemplatePreview] = useState<{
+    productId: string
+    data: PurchasePlanTemplate
+  } | null>(null)
 
   // Сырьё ищем по коду и названию, а не листаем выпадающий список из 1С.
   const productOptions = useMemo<SearchSelectOption[]>(
@@ -835,11 +864,13 @@ export function PurchasePlanPage({ user, focus }: { user: SessionUser; focus?: s
     setDrafts(next)
     setBaseline(JSON.stringify(next))
     setRejectReason('')
+    setTemplatePreview(null)
   }, [plan])
 
   const run = async (action: () => Promise<unknown>, _message: string) => {
     setBusy(true)
     setError(null)
+    setNotice(null)
     try {
       await action()
       await reload()
@@ -983,14 +1014,98 @@ export function PurchasePlanPage({ user, focus }: { user: SessionUser; focus?: s
     if (!items) return false
     setBusy(true)
     setError(null)
+    setNotice(null)
     try {
-      await savePurchasePlanItems(plan.id, items, plan.updated_at)
+      const knownTemplates = new Set(
+        plan.positions
+          .filter((position) => position.template)
+          .map((position) => position.product_id),
+      )
+      const saved = await savePurchasePlanItems(plan.id, items, plan.updated_at)
+      const remembered = saved.positions.filter(
+        (position) => position.template && !knownTemplates.has(position.product_id),
+      )
       // Сейчас строки на сервере совпадают с экраном — снимаем признак правок.
       setBaseline(JSON.stringify(drafts))
+      if (remembered.length > 0) {
+        setNotice(
+          remembered.length === 1
+            ? `Шаблон сохранён для позиции «${remembered[0]?.name ?? ''}»`
+            : `Шаблоны сохранены для позиций: ${remembered.length}`,
+        )
+      }
       return true
     } catch (err) {
       setError(errorMessage(err))
       return false
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const replacePlan = (updated: PurchasePlan) => {
+    setPlans((current) => current.map((row) => (row.id === updated.id ? updated : row)))
+  }
+
+  const toggleTemplatePreview = async (position: PurchasePlanPosition) => {
+    if (templatePreview?.productId === position.product_id) {
+      setTemplatePreview(null)
+      return
+    }
+    setBusy(true)
+    setError(null)
+    setNotice(null)
+    try {
+      const data = await fetchPurchasePlanTemplate(position.product_id)
+      setTemplatePreview({ productId: position.product_id, data })
+    } catch (err) {
+      setError(errorMessage(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  /** Применить шаблон к пустой позиции. Несохранённые строки сначала сохраняем. */
+  const applyTemplate = async (position: PurchasePlanPosition) => {
+    if (!plan) return
+    setError(null)
+    setNotice(null)
+    setBusy(true)
+    try {
+      if (dirtyRef.current && !(await persistDrafts())) return
+      const updated = await applyPurchasePlanTemplate(plan.id, position.product_id)
+      replacePlan(updated)
+      setTemplatePreview(null)
+      setNotice(`Шаблон применён к позиции «${position.name}». Проверьте строки и введите цены.`)
+    } catch (err) {
+      setError(errorMessage(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  /** Явно сохранить текущий полный состав позиции как новую версию шаблона. */
+  const updateTemplate = async (position: PurchasePlanPosition) => {
+    if (!plan) return
+    setError(null)
+    setNotice(null)
+    setBusy(true)
+    try {
+      if (dirtyRef.current && !(await persistDrafts())) return
+      const beforeVersion = position.template?.version ?? null
+      const updated = await savePurchasePlanTemplate(plan.id, position.product_id)
+      const afterVersion =
+        updated.positions.find((row) => row.product_id === position.product_id)?.template
+          ?.version ?? null
+      replacePlan(updated)
+      setTemplatePreview(null)
+      setNotice(
+        afterVersion === beforeVersion
+          ? 'Текущий состав уже сохранён в активной версии шаблона'
+          : `Шаблон обновлён: версия ${afterVersion ?? '—'}`,
+      )
+    } catch (err) {
+      setError(errorMessage(err))
     } finally {
       setBusy(false)
     }
@@ -1163,6 +1278,11 @@ export function PurchasePlanPage({ user, focus }: { user: SessionUser; focus?: s
       {error ? (
         <p className="error" role="alert">
           {error}
+        </p>
+      ) : null}
+      {notice ? (
+        <p className="hint saved template-notice" role="status" data-testid="template-notice">
+          {notice}
         </p>
       ) : null}
 
@@ -1452,6 +1572,8 @@ export function PurchasePlanPage({ user, focus }: { user: SessionUser; focus?: s
                   </thead>
                   {plan.positions.map((position) => {
                     const rows = drafts.filter((row) => row.salesProductId === position.product_id)
+                    const templateInfo = position.template ?? null
+                    const completeRows = rowsAreComplete(rows)
                     // Альтернатива показывается сразу под своей основной строкой.
                     const ordered: DraftRow[] = []
                     for (const row of rows.filter((item) => item.alternativeOfId === null)) {
@@ -1501,6 +1623,52 @@ export function PurchasePlanPage({ user, focus }: { user: SessionUser; focus?: s
                               >
                                 {position.decomposed ? 'разложено' : 'не разложено'}
                               </span>
+                              {templateInfo ? (
+                                <span
+                                  className="badge template-badge"
+                                  data-testid={`template-badge-${position.code}`}
+                                >
+                                  шаблон v{templateInfo.version} · {templateInfo.row_count} стр.
+                                  {templateInfo.alternative_count > 0
+                                    ? ` · альтернатив: ${templateInfo.alternative_count}`
+                                    : ''}
+                                </span>
+                              ) : null}
+                              {templateInfo ? (
+                                <button
+                                  type="button"
+                                  className="mini"
+                                  disabled={busy}
+                                  data-testid={`template-toggle-${position.code}`}
+                                  onClick={() => void toggleTemplatePreview(position)}
+                                >
+                                  {templatePreview?.productId === position.product_id
+                                    ? 'Скрыть шаблон'
+                                    : 'Показать шаблон'}
+                                </button>
+                              ) : null}
+                              {templateInfo && rows.length === 0 && canEdit ? (
+                                <button
+                                  type="button"
+                                  className="mini primary"
+                                  disabled={busy}
+                                  data-testid={`template-apply-${position.code}`}
+                                  onClick={() => void applyTemplate(position)}
+                                >
+                                  Применить шаблон
+                                </button>
+                              ) : null}
+                              {completeRows && canEdit ? (
+                                <button
+                                  type="button"
+                                  className="mini"
+                                  disabled={busy}
+                                  data-testid={`template-save-${position.code}`}
+                                  onClick={() => void updateTemplate(position)}
+                                >
+                                  {templateInfo ? 'Обновить шаблон' : 'Сохранить как шаблон'}
+                                </button>
+                              ) : null}
                               {canEdit ? (
                                 <button
                                   type="button"
@@ -1514,6 +1682,17 @@ export function PurchasePlanPage({ user, focus }: { user: SessionUser; focus?: s
                             </div>
                           </td>
                         </tr>
+                        {templatePreview?.productId === position.product_id ? (
+                          <tr className="template-preview-row">
+                            <td colSpan={8}>
+                              <PurchasePlanTemplatePanel
+                                template={templatePreview.data}
+                                positionName={position.name}
+                                onClose={() => setTemplatePreview(null)}
+                              />
+                            </td>
+                          </tr>
+                        ) : null}
                         {rows.length === 0 ? (
                           <tr>
                             <td colSpan={8} className="hint" data-testid={`empty-${position.code}`}>

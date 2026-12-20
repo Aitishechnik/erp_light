@@ -12,6 +12,7 @@ from app.schemas.planning import (
     PurchasePlanItemsIn,
     PurchasePlanOut,
     PurchasePlanRejectIn,
+    PurchasePlanTemplateOut,
 )
 from app.services import purchase_plan_service as service
 from app.services.purchase_plan_service import PlanError
@@ -60,6 +61,54 @@ def update_items(
     """Полная замена строк плана: позиция продаж, сырьё, страна и годовое количество."""
     try:
         return service.update_items(db, user, plan_id, payload.items, version=payload.version)
+    except PlanError as exc:
+        raise _fail(exc) from exc
+
+
+@router.get("/purchase-plan-templates/{sales_product_id}", response_model=PurchasePlanTemplateOut)
+def get_template(
+    sales_product_id: uuid.UUID, user: CurrentUser, db: DbSession
+) -> PurchasePlanTemplateOut:
+    """Шаблон разложения позиции: активная версия и история состава."""
+    try:
+        template = service.get_template(db, user, sales_product_id)
+    except PlanError as exc:
+        raise _fail(exc) from exc
+    if template is None:
+        raise HTTPException(status_code=404, detail="Для этой позиции ещё нет шаблона")
+    return template
+
+
+@router.post(
+    "/purchase-plans/{plan_id}/positions/{sales_product_id}/template",
+    response_model=PurchasePlanOut,
+)
+def save_template(
+    plan_id: uuid.UUID,
+    sales_product_id: uuid.UUID,
+    user: CurrentUser,
+    db: DbSession,
+) -> PurchasePlanOut:
+    """Явно обновить шаблон текущим полным составом позиции."""
+    try:
+        return service.save_template_from_plan(db, user, plan_id, sales_product_id)
+    except PlanError as exc:
+        raise _fail(exc) from exc
+
+
+@router.post(
+    "/purchase-plans/{plan_id}/positions/{sales_product_id}/apply-template",
+    response_model=PurchasePlanOut,
+)
+def apply_template(
+    plan_id: uuid.UUID,
+    sales_product_id: uuid.UUID,
+    user: CurrentUser,
+    db: DbSession,
+) -> PurchasePlanOut:
+    """Заполнить пустую позицию активной версией шаблона."""
+    try:
+        return service.apply_template(db, user, plan_id, sales_product_id)
     except PlanError as exc:
         raise _fail(exc) from exc
 

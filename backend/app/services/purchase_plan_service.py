@@ -47,9 +47,16 @@ from app.schemas.planning import (
     PurchasePlanSignalOut,
     PurchasePlanSourceEventOut,
     PurchasePlanSourceOut,
+    PurchasePlanTemplateOut,
 )
-from app.services import audit_service, purchase_signal_service
+from app.services import (
+    audit_service,
+    purchase_signal_service,
+)
 from app.services import purchase_need as need
+from app.services import (
+    purchase_template_service as templates,
+)
 from app.services.plan_freeze import editable_months
 from app.services.purchase_need import NeedChange, NeedPosition
 
@@ -311,6 +318,7 @@ def _positions_out(
         )
         status[product_id] = "orphan"
 
+    template_summaries = templates.summaries_for(db, list(positions))
     result = [
         PurchasePlanPositionOut(
             product_id=position.product_id,
@@ -331,6 +339,7 @@ def _positions_out(
             decomposed=bool(items_by_position.get(position.product_id)),
             status=status.get(position.product_id, "ok"),
             changed=position.product_id in changed_ids,
+            template=template_summaries.get(position.product_id),
         )
         for position in positions.values()
     ]
@@ -1006,6 +1015,26 @@ def update_items(
             stored.delivery_days = delivery_days
         stored.notes = item.notes
 
+    created_templates = templates.create_initial_templates(
+        db,
+        user,
+        plan,
+        {item.sales_product_id for item, _days, _stored in prepared},
+    )
+    for sales_product_id in created_templates:
+        template_product = db.get(Product, sales_product_id)
+        template_name = template_product.name if template_product else str(sales_product_id)
+        audit_service.record(
+            db,
+            actor=user,
+            action="purchase_plan.template_created",
+            summary=f"Шаблон разложения «{template_name}» создан, версия 1",
+            entity_id=sales_product_id,
+            entity_label="Шаблон разложения сырья",
+            payload={"version": 1, "plan_year": plan.year},
+            year=plan.year,
+        )
+
     plan.updated_at = _now()
     audit_service.record(
         db,
@@ -1015,6 +1044,110 @@ def update_items(
         entity_id=plan.id,
         entity_label=f"План закупок, {plan.year}",
         payload={"stroki": len(items)},
+        year=plan.year,
+    )
+    db.commit()
+    return _serialize(db, _require(db, plan_id))
+
+
+def _require_allowed_position(db: Session, plan: PurchasePlan, sales_product_id: uuid.UUID) -> None:
+    if sales_product_id not in _allowed_positions(db, plan):
+        raise PlanError("Этой позиции нет в плане продаж", status_code=400)
+
+
+def _position_total(db: Session, plan: PurchasePlan, sales_product_id: uuid.UUID) -> Decimal:
+    position = _source_positions(db, plan).get(sales_product_id)
+    if position is None:
+        position = need.snapshot_positions(plan.source_snapshot).get(sales_product_id)
+    if position is None:
+        raise PlanError(
+            "Позиция не найдена ни в текущем плане продаж, ни в его снимке", status_code=404
+        )
+    return position.total
+
+
+def get_template(
+    db: Session, user: User, sales_product_id: uuid.UUID
+) -> PurchasePlanTemplateOut | None:
+    """Карточка шаблона со всеми версиями для просмотра перед применением."""
+    _check_view(user)
+    try:
+        return templates.get_template(db, sales_product_id)
+    except templates.TemplateError as exc:
+        raise PlanError(exc.message, status_code=exc.status_code) from exc
+
+
+def save_template_from_plan(
+    db: Session,
+    user: User,
+    plan_id: uuid.UUID,
+    sales_product_id: uuid.UUID,
+) -> PurchasePlanOut:
+    """Явно сохранить полный текущий состав позиции как новую версию шаблона."""
+    _lock(db, plan_id)
+    plan = _require(db, plan_id)
+    _check_editor(user)
+    if plan.status != "draft":
+        raise PlanError("План на проверке или утверждён — правки недоступны", status_code=409)
+    _check_year_editable(plan)
+    _require_allowed_position(db, plan, sales_product_id)
+    try:
+        version, created = templates.save_template_from_plan(db, user, plan, sales_product_id)
+    except templates.TemplateError as exc:
+        db.rollback()
+        raise PlanError(exc.message, status_code=exc.status_code) from exc
+    if created:
+        product = db.get(Product, sales_product_id)
+        audit_service.record(
+            db,
+            actor=user,
+            action="purchase_plan.template_updated",
+            summary=(
+                f"Шаблон разложения «{product.name if product else sales_product_id}» "
+                f"обновлён до версии {version.version}"
+            ),
+            entity_id=sales_product_id,
+            entity_label="Шаблон разложения сырья",
+            payload={"version": version.version, "plan_year": plan.year},
+            year=plan.year,
+        )
+    db.commit()
+    return _serialize(db, _require(db, plan_id))
+
+
+def apply_template(
+    db: Session,
+    user: User,
+    plan_id: uuid.UUID,
+    sales_product_id: uuid.UUID,
+) -> PurchasePlanOut:
+    """Заполнить пустую позицию активной версией шаблона и сохранить черновик."""
+    _lock(db, plan_id)
+    plan = _require(db, plan_id)
+    _check_editor(user)
+    if plan.status != "draft":
+        raise PlanError("План на проверке или утверждён — правки недоступны", status_code=409)
+    _check_year_editable(plan)
+    _require_allowed_position(db, plan, sales_product_id)
+    total = _position_total(db, plan, sales_product_id)
+    try:
+        version = templates.apply_template(db, plan, sales_product_id, total)
+    except templates.TemplateError as exc:
+        db.rollback()
+        raise PlanError(exc.message, status_code=exc.status_code) from exc
+    plan.updated_at = _now()
+    product = db.get(Product, sales_product_id)
+    audit_service.record(
+        db,
+        actor=user,
+        action="purchase_plan.template_applied",
+        summary=(
+            f"Шаблон версии {version.version} применён к позиции "
+            f"«{product.name if product else sales_product_id}»"
+        ),
+        entity_id=sales_product_id,
+        entity_label="План закупок сырья",
+        payload={"version": version.version, "plan_year": plan.year, "rows": len(version.items)},
         year=plan.year,
     )
     db.commit()

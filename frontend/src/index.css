@@ -2971,6 +2971,61 @@ button.primary:disabled,
   color: var(--good);
 }
 
+.template-badge {
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+  border-color: var(--border-strong);
+}
+
+.template-notice {
+  margin: 0.5rem 0;
+}
+
+.template-preview-row > td {
+  background: var(--surface);
+  border-top: 1px dashed var(--border-strong);
+  padding: 0.7rem 0.9rem;
+}
+
+.template-panel {
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  padding: 0.75rem 0.9rem;
+}
+
+.template-panel-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.template-rows {
+  margin-top: 0.5rem;
+}
+
+.template-rows table {
+  width: 100%;
+  min-width: 0;
+}
+
+.template-history {
+  margin-top: 0.65rem;
+}
+
+.template-history > summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.template-history-entry {
+  margin-top: 0.55rem;
+  padding-top: 0.5rem;
+  border-top: 1px solid var(--border);
+}
+
 .need-changed {
   background: #fff3cd;
   color: var(--warn);
