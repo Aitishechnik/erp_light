@@ -1013,8 +1013,74 @@ test('менеджер предлагает корректировку утве�
 
   await page.goto('/')
   await openSection(page, 'Планирование', 'Планирование продаж')
+  await expect(page.getByTestId('plan-table')).toBeVisible()
+  await expect(page.getByTestId('correction-box')).toHaveCount(0)
   await page.getByRole('button', { name: 'Предложить корректировку' }).click()
+  await expect(page.getByRole('tab', { name: 'История изменений' })).toHaveAttribute(
+    'aria-selected',
+    'true',
+  )
   await expect(page.getByTestId('correction-box')).toContainText('Черновик корректировки')
+})
+
+test('утверждённая корректировка не загромождает действующий план', async ({ page }) => {
+  await mockSession(page)
+  await page.route('**/api/v1/sales-plans', (route) =>
+    route.fulfill({
+      json: [
+        plan({
+          status: 'approved',
+          status_title: 'Утверждён',
+          items: [
+            {
+              id: 'item-1',
+              client_id: 'client-1',
+              client_name: 'ООО Ромашка',
+              product_id: 'p-1',
+              product_code: 'SKU-1',
+              product_name: 'Товар 1',
+              product_kind: 'finished',
+              unit: 'шт',
+              month: 10,
+              quantity: '10.000',
+              notes: null,
+            },
+          ],
+        }),
+      ],
+    }),
+  )
+  await page.route('**/api/v1/products**', (route) => route.fulfill({ json: PRODUCTS }))
+  await page.route('**/api/v1/counterparties**', (route) => route.fulfill({ json: [CLIENT] }))
+  await page.route('**/api/v1/sales-plan-corrections**', (route) =>
+    route.fulfill({
+      json: [
+        {
+          ...CORRECTION,
+          status: 'approved',
+          status_title: 'Корректировка утверждена',
+          reviewed_by_name: 'Коммерческий директор',
+          reviewed_at: '2026-10-22T10:00:00Z',
+        },
+      ],
+    }),
+  )
+
+  await page.goto('/')
+  await openSection(page, 'Планирование', 'Планирование продаж')
+  // На вкладке действующего плана — только сам план, без таблицы корректировки.
+  await expect(page.getByTestId('plan-table')).toBeVisible()
+  await expect(page.getByLabel('SKU-1 Октябрь')).toHaveValue('10')
+  await expect(page.getByTestId('correction-box')).toHaveCount(0)
+  await expect(page.getByTestId('correction-readonly')).toHaveCount(0)
+  await expect(page.getByText('Корректировка утверждена', { exact: true })).toHaveCount(0)
+
+  await page.getByRole('tab', { name: 'История изменений' }).click()
+  await expect(page.getByTestId('correction-history')).toContainText('История изменений плана на')
+  const table = page.getByTestId('correction-history-table-corr-1')
+  await expect(table).toContainText('ООО Ромашка')
+  await expect(table).toContainText('10 шт')
+  await expect(table).toContainText('20 шт')
 })
 
 test('отклонённая корректировка не остаётся на странице плана', async ({ page }) => {
@@ -1051,6 +1117,11 @@ test('отклонённая корректировка не остаётся н
 
   await expect(page.getByRole('button', { name: 'Предложить корректировку' })).toBeVisible()
   await expect(page.getByTestId('correction-readonly')).toHaveCount(0)
+  await expect(page.getByText('Корректировка отклонена', { exact: true })).toHaveCount(0)
+  await expect(page.getByText('Мало объёма')).toHaveCount(0)
+  await page.getByRole('tab', { name: 'История изменений' }).click()
+  await expect(page.getByTestId('correction-history-empty')).toBeVisible()
+  await expect(page.getByTestId('correction-history-item-corr-1')).toHaveCount(0)
   await expect(page.getByText('Корректировка отклонена', { exact: true })).toHaveCount(0)
   await expect(page.getByText('Мало объёма')).toHaveCount(0)
 })

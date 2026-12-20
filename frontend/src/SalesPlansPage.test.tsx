@@ -3,7 +3,8 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Counterparty, SalesPlan, SalesPlanCorrection, SessionUser } from './api'
 import { mockApi } from './apiMock'
-import { SalesPlansPage, visibleCorrection } from './SalesPlansPage'
+import { approvedCorrections } from './SalesPlanCorrectionHistory'
+import { SalesPlansPage } from './SalesPlansPage'
 import { PERMISSIONS } from './testPermissions'
 
 const YEAR = new Date().getFullYear()
@@ -207,6 +208,10 @@ function jsonResponse(body: unknown, status = 200): Response {
     status,
     headers: { 'Content-Type': 'application/json' },
   })
+}
+
+async function openHistory(user: ReturnType<typeof userEvent.setup>) {
+  await user.click(screen.getByRole('tab', { name: 'История изменений' }))
 }
 
 describe('SalesPlansPage', () => {
@@ -682,6 +687,7 @@ describe('SalesPlansPage', () => {
     )
     render(<SalesPlansPage user={MANAGER} />)
 
+    await openHistory(user)
     await screen.findByTestId('correction-box')
     await waitFor(() => {
       expect(screen.getByTestId('correction-box')).toHaveTextContent('Черновик корректировки')
@@ -714,6 +720,10 @@ describe('SalesPlansPage', () => {
     await waitFor(() => {
       expect(calls().some((url) => url.includes('/sales-plan-corrections'))).toBe(true)
     })
+    expect(screen.getByRole('tab', { name: 'История изменений' })).toHaveAttribute(
+      'aria-selected',
+      'true',
+    )
   })
 
   it('коммерческий директор утверждает корректировку', async () => {
@@ -733,6 +743,7 @@ describe('SalesPlansPage', () => {
     )
     render(<SalesPlansPage user={COMMERCIAL} />)
 
+    await openHistory(user)
     await screen.findByTestId('correction-box')
     await waitFor(() => {
       expect(screen.getByTestId('correction-box')).toHaveTextContent('Корректировка на утверждении')
@@ -762,6 +773,10 @@ describe('SalesPlansPage', () => {
     await waitFor(() => {
       expect(calls().some((url) => url.includes('/sales-plan-corrections'))).toBe(true)
     })
+    expect(screen.getByRole('tab', { name: 'История изменений' })).toHaveAttribute(
+      'aria-selected',
+      'true',
+    )
   })
 
   it('администратор исправляет утверждённый план через корректировку', async () => {
@@ -781,6 +796,10 @@ describe('SalesPlansPage', () => {
     await waitFor(() => {
       expect(calls().some((url) => url.includes('/sales-plan-corrections'))).toBe(true)
     })
+    expect(screen.getByRole('tab', { name: 'История изменений' })).toHaveAttribute(
+      'aria-selected',
+      'true',
+    )
   })
 
   it('в корректировке можно изменить объём и добавить позицию', async () => {
@@ -796,6 +815,7 @@ describe('SalesPlansPage', () => {
     )
     render(<SalesPlansPage user={MANAGER} />)
 
+    await openHistory(user)
     const december = await screen.findByLabelText('Корректировка SKU-1 Декабрь')
     await user.clear(december)
     await user.type(december, '25')
@@ -820,6 +840,7 @@ describe('SalesPlansPage', () => {
   })
 
   it('коммерческий директор правит черновик корректировки менеджера', async () => {
+    const user = userEvent.setup()
     mockApi(
       routes({
         '/api/v1/sales-plan-corrections': { body: [correction()] },
@@ -830,12 +851,14 @@ describe('SalesPlansPage', () => {
     )
     render(<SalesPlansPage user={COMMERCIAL} />)
 
+    await openHistory(user)
     expect(await screen.findByLabelText('Корректировка SKU-1 Декабрь')).toHaveValue('20')
     const box = screen.getByTestId('correction-box')
     expect(within(box).getByRole('button', { name: 'Сохранить' })).toBeInTheDocument()
   })
 
   it('напоминает о повторном согласовании, пока годовой план не согласован', async () => {
+    const user = userEvent.setup()
     mockApi(
       routes({
         '/api/v1/sales-plan-corrections': {
@@ -854,12 +877,14 @@ describe('SalesPlansPage', () => {
     )
     render(<SalesPlansPage user={MANAGER} />)
 
+    await openHistory(user)
     expect(
       await screen.findByText(/Годовой план отдела нужно отправить на финальное согласование/),
     ).toBeInTheDocument()
   })
 
   it('не напоминает о согласовании, когда годовой план уже согласован заново', async () => {
+    const user = userEvent.setup()
     mockApi(
       routes({
         '/api/v1/sales-plan-corrections': {
@@ -878,6 +903,7 @@ describe('SalesPlansPage', () => {
     )
     render(<SalesPlansPage user={MANAGER} />)
 
+    await openHistory(user)
     expect(await screen.findByText(/Изменения применены к плану/)).toBeInTheDocument()
     expect(
       screen.queryByText(/Годовой план отдела нужно отправить на финальное согласование/),
@@ -885,6 +911,7 @@ describe('SalesPlansPage', () => {
   })
 
   it('на утверждении показывает только изменённые строки', async () => {
+    const user = userEvent.setup()
     mockApi(
       routes({
         '/api/v1/sales-plan-corrections': {
@@ -897,10 +924,109 @@ describe('SalesPlansPage', () => {
     )
     render(<SalesPlansPage user={MANAGER} />)
 
+    await openHistory(user)
     const table = await screen.findByTestId('correction-readonly')
     expect(table).toHaveTextContent('10 шт')
     expect(table).toHaveTextContent('20 шт')
     expect(table).not.toHaveTextContent('Изменений нет')
+  })
+
+  it('утверждённая корректировка не загромождает действующий план', async () => {
+    const user = userEvent.setup()
+    mockApi(
+      routes({
+        '/api/v1/sales-plan-corrections': {
+          body: [
+            correction({
+              status: 'approved',
+              status_title: 'Корректировка утверждена',
+              reviewed_by_name: 'Коммерческий директор',
+              reviewed_at: '2026-10-22T10:00:00Z',
+            }),
+          ],
+        },
+        '/api/v1/sales-plans': {
+          body: [plan({ status: 'approved', status_title: 'Утверждён' })],
+        },
+      }),
+    )
+    render(<SalesPlansPage user={MANAGER} />)
+
+    // Действующий план сразу на месте: таблицы корректировки на вкладке «Год» нет.
+    expect(await screen.findByTestId('plan-table')).toBeInTheDocument()
+    await waitFor(() => expect(screen.getByLabelText('SKU-1 Декабрь')).toHaveValue('10'))
+    expect(screen.queryByTestId('correction-box')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('correction-readonly')).not.toBeInTheDocument()
+    expect(screen.queryByText('Корректировка утверждена')).not.toBeInTheDocument()
+
+    await openHistory(user)
+    expect(await screen.findByTestId('correction-history')).toHaveTextContent(
+      'История изменений плана',
+    )
+    // Свежая утверждённая корректировка раскрыта и показывает «было → стало».
+    const table = await screen.findByTestId('correction-history-table-corr-1')
+    expect(table).toHaveTextContent('ООО Ромашка')
+    expect(table).toHaveTextContent('10 шт')
+    expect(table).toHaveTextContent('20 шт')
+
+    await user.click(screen.getByRole('tab', { name: 'Год' }))
+    await screen.findByTestId('plan-table')
+    expect(screen.queryByTestId('correction-box')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('correction-history')).not.toBeInTheDocument()
+  })
+
+  it('открытая корректировка не занимает вкладку действующего плана', async () => {
+    const user = userEvent.setup()
+    mockApi(
+      routes({
+        '/api/v1/sales-plan-corrections': {
+          body: [correction({ status: 'on_review', status_title: 'Корректировка на утверждении' })],
+        },
+        '/api/v1/sales-plans': {
+          body: [plan({ status: 'approved', status_title: 'Утверждён' })],
+        },
+      }),
+    )
+    render(<SalesPlansPage user={MANAGER} />)
+
+    const open = await screen.findByTestId('open-correction')
+    expect(open).toHaveTextContent('Корректировка на утверждении')
+    expect(screen.getByTestId('plan-table')).toBeInTheDocument()
+    expect(screen.queryByTestId('correction-box')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('correction-readonly')).not.toBeInTheDocument()
+
+    await user.click(open)
+    expect(await screen.findByTestId('correction-box')).toHaveTextContent(
+      'Корректировка на утверждении',
+    )
+    expect(screen.getByTestId('correction-readonly')).toHaveTextContent('20 шт')
+  })
+
+  it('отклонённая корректировка не попадает в историю изменений', async () => {
+    const user = userEvent.setup()
+    mockApi(
+      routes({
+        '/api/v1/sales-plan-corrections': {
+          body: [
+            correction({
+              status: 'rejected',
+              status_title: 'Корректировка отклонена',
+              review_reason: 'Мало объёма',
+            }),
+          ],
+        },
+        '/api/v1/sales-plans': {
+          body: [plan({ status: 'approved', status_title: 'Утверждён' })],
+        },
+      }),
+    )
+    render(<SalesPlansPage user={MANAGER} />)
+
+    await screen.findByTestId('plan-table')
+    await openHistory(user)
+    expect(await screen.findByTestId('correction-history-empty')).toBeInTheDocument()
+    expect(screen.queryByTestId('correction-history-item-corr-1')).not.toBeInTheDocument()
+    expect(screen.queryByText('Мало объёма')).not.toBeInTheDocument()
   })
 
   it('в плане менеджера нет материалов — только сырьё и готовая продукция', async () => {
@@ -1095,20 +1221,32 @@ describe('SalesPlansPage — удаление и будущие позиции',
   })
 })
 
-describe('visibleCorrection', () => {
-  it('не показывает отклонённую корректировку', () => {
-    expect(visibleCorrection([correction({ status: 'rejected' })])).toBeNull()
+describe('approvedCorrections', () => {
+  it('в истории изменений только утверждённые корректировки', () => {
+    const rows = [
+      correction({ id: 'corr-approved', status: 'approved' }),
+      correction({ id: 'corr-rejected', status: 'rejected' }),
+      correction({ id: 'corr-draft', status: 'draft' }),
+      correction({ id: 'corr-review', status: 'on_review' }),
+    ]
+    expect(approvedCorrections(rows).map((row) => row.id)).toEqual(['corr-approved'])
   })
 
-  it('после отклонения показывает новую открытую корректировку', () => {
-    const rejected = correction({ id: 'corr-rejected', status: 'rejected' })
-    const draft = correction({ id: 'corr-draft', status: 'draft' })
-    expect(visibleCorrection([rejected, draft])?.id).toBe('corr-draft')
-  })
-
-  it('оставляет видимой последнюю утверждённую корректировку', () => {
-    const approved = correction({ id: 'corr-approved', status: 'approved' })
-    expect(visibleCorrection([approved])?.id).toBe('corr-approved')
+  it('ставит свежую утверждённую корректировку первой', () => {
+    const older = correction({
+      id: 'corr-old',
+      status: 'approved',
+      created_at: '2026-10-21T10:00:00Z',
+    })
+    const newer = correction({
+      id: 'corr-new',
+      status: 'approved',
+      created_at: '2026-11-01T10:00:00Z',
+    })
+    expect(approvedCorrections([older, newer]).map((row) => row.id)).toEqual([
+      'corr-new',
+      'corr-old',
+    ])
   })
 })
 
@@ -1189,6 +1327,7 @@ describe('SalesPlansPage — номенклатура клиента', () => {
     )
     render(<SalesPlansPage user={MANAGER} />)
 
+    await openHistory(user)
     const picker = await screen.findByLabelText('Добавить товар в корректировку')
     await waitFor(() =>
       expect(screen.getByTestId('correction-client-products-state')).toHaveTextContent(

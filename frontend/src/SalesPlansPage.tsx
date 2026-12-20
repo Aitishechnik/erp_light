@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   approveSalesPlanCorrection,
   type Counterparty,
@@ -39,6 +39,11 @@ import {
 import { ClientProductsDialog } from './ClientProductsDialog'
 import { MonthlyPlanTab } from './MonthlyPlanTab'
 import { PageHelp } from './PageHelp'
+import {
+  approvedCorrections,
+  CorrectionChangesTable,
+  SalesPlanCorrectionHistory,
+} from './SalesPlanCorrectionHistory'
 import { SearchSelect } from './SearchSelect'
 
 type DraftRow = {
@@ -292,25 +297,16 @@ function countCorrectionChanges(plan: SalesPlan, drafts: Drafts): number {
   }).length
 }
 
-/**
- * Какую корректировку показывать на странице плана.
- *
- * Отклонённая корректировка — уже закрытый процесс: её результат приходит
- * служебным сообщением. На странице остаются только открытая корректировка
- * (черновик или на проверке) либо последняя, если она утверждена.
- */
-export function visibleCorrection(rows: SalesPlanCorrection[]): SalesPlanCorrection | null {
-  const open = rows.find((row) => row.status === 'draft' || row.status === 'on_review')
-  if (open) return open
-  return rows[0]?.status === 'approved' ? rows[0] : null
-}
+type PlanMode = 'year' | 'month' | 'history'
 
 function PlanModeTabs({
   mode,
   onChange,
+  showHistory,
 }: {
-  mode: 'year' | 'month'
-  onChange: (mode: 'year' | 'month') => void
+  mode: PlanMode
+  onChange: (mode: PlanMode) => void
+  showHistory: boolean
 }) {
   return (
     <div className="mode-tabs" role="tablist" aria-label="Режим планирования">
@@ -332,6 +328,17 @@ function PlanModeTabs({
       >
         Месяц
       </button>
+      {showHistory ? (
+        <button
+          type="button"
+          role="tab"
+          aria-selected={mode === 'history'}
+          className={mode === 'history' ? 'mode-tab active' : 'mode-tab'}
+          onClick={() => onChange('history')}
+        >
+          История изменений
+        </button>
+      ) : null}
     </div>
   )
 }
@@ -360,7 +367,6 @@ export function SalesPlansPage({ user, focus }: { user: SessionUser; focus?: str
   const [futureUnit, setFutureUnit] = useState('шт')
   const [rejectReason, setRejectReason] = useState('')
   const [corrections, setCorrections] = useState<SalesPlanCorrection[]>([])
-  const [correction, setCorrection] = useState<SalesPlanCorrection | null>(null)
   const [correctionDrafts, setCorrectionDrafts] = useState<Drafts>({})
   const [correctionClientId, setCorrectionClientId] = useState('')
   const [correctionClientToAdd, setCorrectionClientToAdd] = useState('')
@@ -368,7 +374,7 @@ export function SalesPlansPage({ user, focus }: { user: SessionUser; focus?: str
   const [correctionReason, setCorrectionReason] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [mode, setMode] = useState<'year' | 'month'>('year')
+  const [mode, setMode] = useState<PlanMode>('year')
   const [saveState, setSaveState] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle')
   const [savedAt, setSavedAt] = useState<Date | null>(null)
   /** Есть несохранённые правки помесячного плана: год нельзя менять молча. */
@@ -389,6 +395,7 @@ export function SalesPlansPage({ user, focus }: { user: SessionUser; focus?: str
   // Право на всех даёт должность; личный статус менеджера — только свои планы.
   const mayManage = canManageAll(user, 'sales_plans', 'edit')
   const mayEditClientProducts = can(user, 'directories', 'edit')
+  const canViewCorrections = can(user, 'corrections', 'view')
   const yearPlans = plans.filter((plan) => plan.year === year)
   const plan = yearPlans.find((row) => row.id === selectedId) ?? null
   const isOwner = plan !== null && plan.manager_id === user.id
@@ -602,7 +609,7 @@ export function SalesPlansPage({ user, focus }: { user: SessionUser; focus?: str
   }
 
   /** Переключение «Год / Месяц» не должно выбрасывать несохранённые правки. */
-  const changeMode = async (next: 'year' | 'month') => {
+  const changeMode = async (next: PlanMode) => {
     if (next === mode) return
     if (mode === 'month') {
       if (monthlyDirty) {
@@ -680,9 +687,8 @@ export function SalesPlansPage({ user, focus }: { user: SessionUser; focus?: str
   }, [requestSave])
 
   useEffect(() => {
-    if (!plan || !can(user, 'corrections', 'view')) {
+    if (!plan || !canViewCorrections) {
       setCorrections([])
-      setCorrection(null)
       setCorrectionDrafts({})
       setCorrectionClientId('')
       return
@@ -690,8 +696,7 @@ export function SalesPlansPage({ user, focus }: { user: SessionUser; focus?: str
     fetchSalesPlanCorrections(plan.id)
       .then((rows) => {
         setCorrections(rows)
-        const open = visibleCorrection(rows)
-        setCorrection(open)
+        const open = rows.find((row) => row.status === 'draft' || row.status === 'on_review')
         const next = open?.status === 'draft' ? draftsFromCorrection(plan, open) : {}
         setCorrectionDrafts(next)
         setCorrectionClientId((current) =>
@@ -700,11 +705,10 @@ export function SalesPlansPage({ user, focus }: { user: SessionUser; focus?: str
       })
       .catch(() => {
         setCorrections([])
-        setCorrection(null)
         setCorrectionDrafts({})
         setCorrectionClientId('')
       })
-  }, [plan, user])
+  }, [plan, canViewCorrections])
 
   const run = async (action: () => Promise<unknown>, _message?: string) => {
     setBusy(true)
@@ -717,6 +721,16 @@ export function SalesPlansPage({ user, focus }: { user: SessionUser; focus?: str
     } finally {
       setBusy(false)
     }
+  }
+
+  /** Сервер вернул изменённую корректировку — заменяем её в общем списке плана. */
+  const storeCorrection = (updated: SalesPlanCorrection) => {
+    setCorrections((current) => {
+      const exists = current.some((row) => row.id === updated.id)
+      return exists
+        ? current.map((row) => (row.id === updated.id ? updated : row))
+        : [updated, ...current]
+    })
   }
 
   /** Новый план становится выбранным только после сохранения текущего. */
@@ -925,6 +939,8 @@ export function SalesPlansPage({ user, focus }: { user: SessionUser; focus?: str
 
   const openCorrection =
     corrections.find((row) => row.status === 'draft' || row.status === 'on_review') ?? null
+  const correction = openCorrection
+  const appliedCorrections = useMemo(() => approvedCorrections(corrections), [corrections])
   const canProposeCorrection =
     can(user, 'corrections', 'propose') &&
     (scopeFor(user, 'corrections', 'propose') === 'all' || isOwner)
@@ -944,9 +960,6 @@ export function SalesPlansPage({ user, focus }: { user: SessionUser; focus?: str
       correctionProductIds.has(product.id) &&
       !correctionRows.some((row) => row.productId === product.id),
   )
-  const correctionChanged =
-    correction?.items.filter((item) => Number(item.quantity) !== Number(item.current_quantity)) ??
-    []
   const correctionDraftChanged =
     plan && correction?.status === 'draft' ? countCorrectionChanges(plan, correctionDrafts) : 0
 
@@ -1033,11 +1046,11 @@ export function SalesPlansPage({ user, focus }: { user: SessionUser; focus?: str
     if (!plan) return
     void run(async () => {
       const created = await createSalesPlanCorrection(plan.id)
-      setCorrections((current) => [created, ...current])
-      setCorrection(created)
+      storeCorrection(created)
       const next = draftsFromCorrection(plan, created)
       setCorrectionDrafts(next)
       setCorrectionClientId(Object.keys(next)[0] ?? '')
+      setMode('history')
     }, 'Черновик корректировки создан')
   }
 
@@ -1047,7 +1060,7 @@ export function SalesPlansPage({ user, focus }: { user: SessionUser; focus?: str
     if (!items) return
     void run(async () => {
       const updated = await saveSalesPlanCorrectionItems(correction.id, items)
-      setCorrection(updated)
+      storeCorrection(updated)
       const next = draftsFromCorrection(plan, updated)
       setCorrectionDrafts(next)
       setCorrectionClientId((current) =>
@@ -1063,7 +1076,7 @@ export function SalesPlansPage({ user, focus }: { user: SessionUser; focus?: str
     void run(async () => {
       await saveSalesPlanCorrectionItems(correction.id, items)
       const submitted = await submitSalesPlanCorrection(correction.id)
-      setCorrection(submitted)
+      storeCorrection(submitted)
       setCorrectionDrafts({})
       setCorrectionClientId('')
     }, 'Корректировка отправлена коммерческому директору')
@@ -1074,25 +1087,28 @@ export function SalesPlansPage({ user, focus }: { user: SessionUser; focus?: str
     if (!confirm('Отменить корректировку?')) return
     void run(async () => {
       await deleteSalesPlanCorrection(correction.id)
-      setCorrection(null)
+      setCorrections((current) => current.filter((row) => row.id !== correction.id))
       setCorrectionDrafts({})
       setCorrectionClientId('')
+      setMode('year')
     }, 'Корректировка отменена')
   }
 
   const approveCorrection = () => {
     if (!correction) return
-    void run(
-      () => approveSalesPlanCorrection(correction.id),
-      'Корректировка утверждена — годовой план отдела требует повторного согласования',
-    )
+    void run(async () => {
+      const updated = await approveSalesPlanCorrection(correction.id)
+      storeCorrection(updated)
+    }, 'Корректировка утверждена — годовой план отдела требует повторного согласования')
   }
 
   const rejectCorrection = () => {
     if (!correction) return
     void run(async () => {
-      await rejectSalesPlanCorrection(correction.id, correctionReason)
+      const updated = await rejectSalesPlanCorrection(correction.id, correctionReason)
+      storeCorrection(updated)
       setCorrectionReason('')
+      setMode('year')
     }, 'Корректировка отклонена')
   }
 
@@ -1109,10 +1125,11 @@ export function SalesPlansPage({ user, focus }: { user: SessionUser; focus?: str
         <header className="page-head">
           <h1>Планирование продаж</h1>
           <PageHelp>
-            Год — утверждённый план и корректировки. Месяц — пересмотр месяца: окно с 23-го числа
-            предыдущего месяца по его последний день. Причина обязательна при снижении ниже годового
-            плана; повышение — по желанию. Позицию можно обнулить или добавить. После выбора клиента
-            предлагаются только его позиции — список настраивается кнопкой «Настроить список».
+            Год — утверждённый план и история его изменений. Месяц — пересмотр месяца: окно с 23-го
+            числа предыдущего месяца по его последний день. Причина обязательна при снижении ниже
+            годового плана; повышение — по желанию. Позицию можно обнулить или добавить. После
+            выбора клиента предлагаются только его позиции — список настраивается кнопкой «Настроить
+            список».
           </PageHelp>
           <div className="toolbar">
             <button
@@ -1132,7 +1149,11 @@ export function SalesPlansPage({ user, focus }: { user: SessionUser; focus?: str
             </button>
           </div>
         </header>
-        <PlanModeTabs mode={mode} onChange={(next) => void changeMode(next)} />
+        <PlanModeTabs
+          mode={mode}
+          onChange={(next) => void changeMode(next)}
+          showHistory={canViewCorrections}
+        />
         {error ? (
           <p className="error" role="alert">
             {error}
@@ -1155,8 +1176,9 @@ export function SalesPlansPage({ user, focus }: { user: SessionUser; focus?: str
         <PageHelp>
           Годовой план на менеджера: клиент × товар × месяц, только количество. Утверждает
           коммерческий директор. Утверждённый план нельзя править напрямую — создайте корректировку:
-          в ней можно менять объёмы и состав позиций. После выбора клиента предлагаются только его
-          позиции — список настраивается кнопкой «Настроить список».
+          в ней можно менять объёмы и состав позиций. История применённых изменений — на вкладке
+          «История изменений». После выбора клиента предлагаются только его позиции — список
+          настраивается кнопкой «Настроить список».
         </PageHelp>
         <div className="toolbar">
           <button
@@ -1211,7 +1233,11 @@ export function SalesPlansPage({ user, focus }: { user: SessionUser; focus?: str
         </div>
       </header>
 
-      <PlanModeTabs mode={mode} onChange={(next) => void changeMode(next)} />
+      <PlanModeTabs
+        mode={mode}
+        onChange={(next) => void changeMode(next)}
+        showHistory={canViewCorrections}
+      />
 
       {error ? (
         <p className="error" role="alert">
@@ -1326,359 +1352,331 @@ export function SalesPlansPage({ user, focus }: { user: SessionUser; focus?: str
                 Удалить
               </button>
             ) : null}
+            {canCreateCorrection ? (
+              <button type="button" className="primary" disabled={busy} onClick={startCorrection}>
+                {mayManage ? 'Исправить утверждённый план' : 'Предложить корректировку'}
+              </button>
+            ) : null}
+            {mode === 'year' && openCorrection ? (
+              <button
+                type="button"
+                data-testid="open-correction"
+                disabled={busy}
+                onClick={() => void changeMode('history')}
+              >
+                Открытая корректировка: {openCorrection.status_title} — открыть
+              </button>
+            ) : null}
           </div>
 
           {plan.notes ? <p className="hint">Примечания: {plan.notes}</p> : null}
 
-          {correction || canCreateCorrection ? (
-            <div className="correction-box" data-testid="correction-box">
-              <div className="toolbar">
-                <h2>Корректировка утверждённого плана</h2>
-                {correction ? (
-                  <span className={`badge status-${correction.status}`}>
-                    {correction.status_title}
-                  </span>
-                ) : null}
-                <span className="sep" />
-                {canCreateCorrection ? (
-                  <button
-                    type="button"
-                    className="primary"
-                    disabled={busy}
-                    onClick={startCorrection}
-                  >
-                    {mayManage ? 'Исправить утверждённый план' : 'Предложить корректировку'}
-                  </button>
-                ) : null}
+          {mode === 'history' ? (
+            <div className="history-view" data-testid="correction-history">
+              <div className="view-head">
+                <h2>История изменений плана на {year} год</h2>
+                <span className="hint">{plan.manager_name}</span>
               </div>
 
+              {appliedCorrections.some((row) => row.annual_needs_reapproval) ? (
+                <p className="hint warn" data-testid="correction-annual-reminder">
+                  Годовой план отдела нужно отправить на финальное согласование заново.
+                </p>
+              ) : null}
+
               {correction ? (
-                <>
-                  {correction.review_reason ? (
-                    <p className="hint warn">Причина отклонения: {correction.review_reason}</p>
-                  ) : null}
-                  <p className="hint">
-                    Полная копия плана: можно менять объёмы, добавлять и удалять клиентов и товары.
-                    Замороженные месяцы недоступны.
-                  </p>
+                <div className="correction-box" data-testid="correction-box">
+                  <div className="toolbar">
+                    <h2>Корректировка утверждённого плана</h2>
+                    <span className={`badge status-${correction.status}`}>
+                      {correction.status_title}
+                    </span>
+                    <span className="hint">Создал: {correction.created_by_name}</span>
+                  </div>
+                  <>
+                    {correction.review_reason ? (
+                      <p className="hint warn">Причина отклонения: {correction.review_reason}</p>
+                    ) : null}
+                    <p className="hint">
+                      Полная копия плана: можно менять объёмы, добавлять и удалять клиентов и
+                      товары. Замороженные месяцы недоступны.
+                    </p>
 
-                  {correctionEditable ? (
-                    <>
-                      <div className="toolbar">
-                        <span className="hint">Клиент:</span>
-                        {correctionClients.length === 0 ? (
-                          <span className="hint" data-testid="correction-no-clients">
-                            в корректировке нет клиентов — добавьте клиента
-                          </span>
-                        ) : (
-                          correctionClients.map((id) => (
-                            <button
-                              key={id}
-                              type="button"
-                              className={id === correctionClientId ? 'chip active' : 'chip'}
-                              onClick={() => setCorrectionClientId(id)}
-                            >
-                              {clientLabel(id)}
-                            </button>
-                          ))
-                        )}
-                        <span className="sep" />
-                        <SearchSelect
-                          label="Добавить клиента в корректировку"
-                          value={correctionClientToAdd}
-                          onChange={setCorrectionClientToAdd}
-                          disabled={busy}
-                          placeholder="Начните вводить клиента"
-                          emptyText="Клиент не найден"
-                          options={activeClients
-                            .filter(
-                              (row) =>
-                                !correctionClients.includes(row.id) ||
-                                row.id === correctionClientToAdd,
-                            )
-                            .map((row) => ({ value: row.id, label: counterpartyLabel(row) }))}
-                        />
-                        <button
-                          type="button"
-                          disabled={busy || !correctionClientToAdd}
-                          onClick={addCorrectionClient}
-                        >
-                          Добавить
-                        </button>
-                        <button
-                          type="button"
-                          disabled={busy || !correctionClientId}
-                          onClick={removeCorrectionClient}
-                        >
-                          Убрать клиента
-                        </button>
-                      </div>
-
-                      <div className="toolbar">
-                        <SearchSelect
-                          label="Добавить товар в корректировку"
-                          value={correctionProductToAdd}
-                          onChange={setCorrectionProductToAdd}
-                          disabled={
-                            busy || !correctionClientId || availableCorrectionProducts.length === 0
-                          }
-                          wide
-                          placeholder="Код или название позиции"
-                          emptyText="Позиция не найдена"
-                          options={availableCorrectionProducts.map((product) => ({
-                            value: product.id,
-                            label: product.is_future
-                              ? `${product.name} · будущая`
-                              : `${product.code} · ${product.name}`,
-                            keywords: product.is_future ? 'будущая' : product.code,
-                          }))}
-                        />
-                        <button
-                          type="button"
-                          disabled={busy || !correctionProductToAdd || !correctionClientId}
-                          onClick={addCorrectionRow}
-                        >
-                          Добавить строку
-                        </button>
-                        {mayEditClientProducts && correctionClientId ? (
-                          <button
-                            type="button"
-                            disabled={busy}
-                            onClick={() => {
-                              const row = clients.find(
-                                (candidate) => candidate.id === correctionClientId,
-                              )
-                              setProductsDialog({
-                                id: correctionClientId,
-                                name: clientLabel(correctionClientId),
-                                is_future: row?.is_future,
-                              })
-                            }}
-                          >
-                            Настроить список
-                          </button>
-                        ) : null}
-                        <span className="sep" />
-                        <span className="hint" data-testid="correction-current-client">
-                          {correctionClientId
-                            ? `Строки клиента: ${clientLabel(correctionClientId)}`
-                            : 'клиент не выбран'}
-                        </span>
-                        {correctionClientId ? (
-                          correctionProductRows === undefined ? (
-                            <span className="hint" data-testid="correction-client-products-state">
-                              Загружаем список номенклатуры…
-                            </span>
-                          ) : correctionProductRows.length === 0 ? (
-                            <span
-                              className="hint warn"
-                              data-testid="correction-client-products-state"
-                            >
-                              У клиента не задан список номенклатуры.
-                            </span>
-                          ) : availableCorrectionProducts.length === 0 ? (
-                            <span className="hint" data-testid="correction-client-products-state">
-                              Все привязанные позиции уже в корректировке.
+                    {correctionEditable ? (
+                      <>
+                        <div className="toolbar">
+                          <span className="hint">Клиент:</span>
+                          {correctionClients.length === 0 ? (
+                            <span className="hint" data-testid="correction-no-clients">
+                              в корректировке нет клиентов — добавьте клиента
                             </span>
                           ) : (
-                            <span className="hint" data-testid="correction-client-products-state">
-                              Позиций в списке клиента: {correctionProductRows.length}
-                            </span>
-                          )
-                        ) : null}
-                        <span className="hint" data-testid="correction-changed-count">
-                          изменено строк: {correctionDraftChanged}
-                        </span>
-                      </div>
-
-                      <table className="plan-table" data-testid="correction-table">
-                        <thead>
-                          <tr>
-                            <th scope="col">Товар</th>
-                            {MONTH_SHORT.map((title, index) => (
-                              <th
-                                key={title}
-                                scope="col"
-                                className="num"
-                                title={MONTH_TITLES[index]}
+                            correctionClients.map((id) => (
+                              <button
+                                key={id}
+                                type="button"
+                                className={id === correctionClientId ? 'chip active' : 'chip'}
+                                onClick={() => setCorrectionClientId(id)}
                               >
-                                {title}
-                              </th>
-                            ))}
-                            <th scope="col" className="num">
-                              Итого
-                            </th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {correctionRows.length === 0 ? (
-                            <tr>
-                              <td colSpan={14} className="hint" data-testid="correction-empty">
-                                {correctionClientId
-                                  ? 'У клиента пока нет строк — добавьте товар.'
-                                  : 'Добавьте клиента в корректировку.'}
-                              </td>
-                            </tr>
-                          ) : (
-                            correctionRows.map((row) => (
-                              <tr key={row.productId}>
-                                <td>
-                                  {row.code} · {row.name}
-                                  <span className="unit">, {row.unit}</span>
-                                  <button
-                                    type="button"
-                                    className="mini correction-remove"
-                                    aria-label={`Убрать строку ${row.name}`}
-                                    title="Убрать строку"
-                                    disabled={busy}
-                                    onClick={() => removeCorrectionRow(row.productId)}
-                                  >
-                                    Убрать
-                                  </button>
-                                </td>
-                                {MONTH_SHORT.map((title, index) => {
-                                  const month = index + 1
-                                  const frozen = !correctionEditableMonths.includes(month)
-                                  return (
-                                    <td key={title} className="num">
-                                      <input
-                                        className="cell"
-                                        aria-label={`Корректировка ${row.code} ${MONTH_TITLES[index]}`}
-                                        title={frozen ? 'Месяц заморожен' : MONTH_TITLES[index]}
-                                        value={row.months[month] ?? ''}
-                                        disabled={busy || frozen}
-                                        onChange={(event) =>
-                                          setCorrectionMonth(
-                                            row.productId,
-                                            month,
-                                            event.target.value,
-                                          )
-                                        }
-                                      />
-                                    </td>
-                                  )
-                                })}
-                                <td className="num" data-testid={`correction-total-${row.code}`}>
-                                  {formatQuantity(String(correctionRowQuantity(row)))} {row.unit}
-                                </td>
-                              </tr>
+                                {clientLabel(id)}
+                              </button>
                             ))
                           )}
-                        </tbody>
-                      </table>
+                          <span className="sep" />
+                          <SearchSelect
+                            label="Добавить клиента в корректировку"
+                            value={correctionClientToAdd}
+                            onChange={setCorrectionClientToAdd}
+                            disabled={busy}
+                            placeholder="Начните вводить клиента"
+                            emptyText="Клиент не найден"
+                            options={activeClients
+                              .filter(
+                                (row) =>
+                                  !correctionClients.includes(row.id) ||
+                                  row.id === correctionClientToAdd,
+                              )
+                              .map((row) => ({ value: row.id, label: counterpartyLabel(row) }))}
+                          />
+                          <button
+                            type="button"
+                            disabled={busy || !correctionClientToAdd}
+                            onClick={addCorrectionClient}
+                          >
+                            Добавить
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busy || !correctionClientId}
+                            onClick={removeCorrectionClient}
+                          >
+                            Убрать клиента
+                          </button>
+                        </div>
 
+                        <div className="toolbar">
+                          <SearchSelect
+                            label="Добавить товар в корректировку"
+                            value={correctionProductToAdd}
+                            onChange={setCorrectionProductToAdd}
+                            disabled={
+                              busy ||
+                              !correctionClientId ||
+                              availableCorrectionProducts.length === 0
+                            }
+                            wide
+                            placeholder="Код или название позиции"
+                            emptyText="Позиция не найдена"
+                            options={availableCorrectionProducts.map((product) => ({
+                              value: product.id,
+                              label: product.is_future
+                                ? `${product.name} · будущая`
+                                : `${product.code} · ${product.name}`,
+                              keywords: product.is_future ? 'будущая' : product.code,
+                            }))}
+                          />
+                          <button
+                            type="button"
+                            disabled={busy || !correctionProductToAdd || !correctionClientId}
+                            onClick={addCorrectionRow}
+                          >
+                            Добавить строку
+                          </button>
+                          {mayEditClientProducts && correctionClientId ? (
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => {
+                                const row = clients.find(
+                                  (candidate) => candidate.id === correctionClientId,
+                                )
+                                setProductsDialog({
+                                  id: correctionClientId,
+                                  name: clientLabel(correctionClientId),
+                                  is_future: row?.is_future,
+                                })
+                              }}
+                            >
+                              Настроить список
+                            </button>
+                          ) : null}
+                          <span className="sep" />
+                          <span className="hint" data-testid="correction-current-client">
+                            {correctionClientId
+                              ? `Строки клиента: ${clientLabel(correctionClientId)}`
+                              : 'клиент не выбран'}
+                          </span>
+                          {correctionClientId ? (
+                            correctionProductRows === undefined ? (
+                              <span className="hint" data-testid="correction-client-products-state">
+                                Загружаем список номенклатуры…
+                              </span>
+                            ) : correctionProductRows.length === 0 ? (
+                              <span
+                                className="hint warn"
+                                data-testid="correction-client-products-state"
+                              >
+                                У клиента не задан список номенклатуры.
+                              </span>
+                            ) : availableCorrectionProducts.length === 0 ? (
+                              <span className="hint" data-testid="correction-client-products-state">
+                                Все привязанные позиции уже в корректировке.
+                              </span>
+                            ) : (
+                              <span className="hint" data-testid="correction-client-products-state">
+                                Позиций в списке клиента: {correctionProductRows.length}
+                              </span>
+                            )
+                          ) : null}
+                          <span className="hint" data-testid="correction-changed-count">
+                            изменено строк: {correctionDraftChanged}
+                          </span>
+                        </div>
+
+                        <table className="plan-table" data-testid="correction-table">
+                          <thead>
+                            <tr>
+                              <th scope="col">Товар</th>
+                              {MONTH_SHORT.map((title, index) => (
+                                <th
+                                  key={title}
+                                  scope="col"
+                                  className="num"
+                                  title={MONTH_TITLES[index]}
+                                >
+                                  {title}
+                                </th>
+                              ))}
+                              <th scope="col" className="num">
+                                Итого
+                              </th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {correctionRows.length === 0 ? (
+                              <tr>
+                                <td colSpan={14} className="hint" data-testid="correction-empty">
+                                  {correctionClientId
+                                    ? 'У клиента пока нет строк — добавьте товар.'
+                                    : 'Добавьте клиента в корректировку.'}
+                                </td>
+                              </tr>
+                            ) : (
+                              correctionRows.map((row) => (
+                                <tr key={row.productId}>
+                                  <td>
+                                    {row.code} · {row.name}
+                                    <span className="unit">, {row.unit}</span>
+                                    <button
+                                      type="button"
+                                      className="mini correction-remove"
+                                      aria-label={`Убрать строку ${row.name}`}
+                                      title="Убрать строку"
+                                      disabled={busy}
+                                      onClick={() => removeCorrectionRow(row.productId)}
+                                    >
+                                      Убрать
+                                    </button>
+                                  </td>
+                                  {MONTH_SHORT.map((title, index) => {
+                                    const month = index + 1
+                                    const frozen = !correctionEditableMonths.includes(month)
+                                    return (
+                                      <td key={title} className="num">
+                                        <input
+                                          className="cell"
+                                          aria-label={`Корректировка ${row.code} ${MONTH_TITLES[index]}`}
+                                          title={frozen ? 'Месяц заморожен' : MONTH_TITLES[index]}
+                                          value={row.months[month] ?? ''}
+                                          disabled={busy || frozen}
+                                          onChange={(event) =>
+                                            setCorrectionMonth(
+                                              row.productId,
+                                              month,
+                                              event.target.value,
+                                            )
+                                          }
+                                        />
+                                      </td>
+                                    )
+                                  })}
+                                  <td className="num" data-testid={`correction-total-${row.code}`}>
+                                    {formatQuantity(String(correctionRowQuantity(row)))} {row.unit}
+                                  </td>
+                                </tr>
+                              ))
+                            )}
+                          </tbody>
+                        </table>
+
+                        <div className="toolbar">
+                          <button
+                            type="button"
+                            className="primary"
+                            disabled={busy}
+                            onClick={saveCorrection}
+                          >
+                            Сохранить
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busy || correctionDraftChanged === 0}
+                            onClick={sendCorrection}
+                          >
+                            Отправить коммерческому директору
+                          </button>
+                          <button type="button" disabled={busy} onClick={cancelCorrection}>
+                            Отменить
+                          </button>
+                        </div>
+                      </>
+                    ) : (
+                      <CorrectionChangesTable
+                        correction={correction}
+                        testId="correction-readonly"
+                      />
+                    )}
+
+                    {canReviewCorrection ? (
                       <div className="toolbar">
                         <button
                           type="button"
                           className="primary"
                           disabled={busy}
-                          onClick={saveCorrection}
+                          onClick={approveCorrection}
                         >
-                          Сохранить
+                          Утвердить корректировку
                         </button>
-                        <button
-                          type="button"
-                          disabled={busy || correctionDraftChanged === 0}
-                          onClick={sendCorrection}
-                        >
-                          Отправить коммерческому директору
-                        </button>
-                        <button type="button" disabled={busy} onClick={cancelCorrection}>
-                          Отменить
+                        <input
+                          aria-label="Причина отклонения"
+                          placeholder="Причина отклонения"
+                          value={correctionReason}
+                          onChange={(event) => setCorrectionReason(event.target.value)}
+                        />
+                        <button type="button" disabled={busy} onClick={rejectCorrection}>
+                          Отклонить
                         </button>
                       </div>
-                    </>
-                  ) : (
-                    <div className="purchase-table">
-                      <table data-testid="correction-readonly">
-                        <thead>
-                          <tr>
-                            <th scope="col">Клиент</th>
-                            <th scope="col">Товар</th>
-                            <th scope="col">Месяц</th>
-                            <th scope="col" className="num">
-                              Было
-                            </th>
-                            <th scope="col" className="num">
-                              Стало
-                            </th>
-                            <th scope="col">Примечание</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {correctionChanged.length === 0 ? (
-                            <tr>
-                              <td colSpan={6} className="hint">
-                                Изменений нет.
-                              </td>
-                            </tr>
-                          ) : (
-                            correctionChanged.map((item) => (
-                              <tr key={item.id}>
-                                <td>{item.client_name}</td>
-                                <td>
-                                  {item.product_code} · {item.product_name}
-                                  <span className="unit">, {item.unit}</span>
-                                </td>
-                                <td>{MONTH_TITLES[item.month - 1]}</td>
-                                <td className="num">
-                                  {formatQuantity(item.current_quantity)} {item.unit}
-                                </td>
-                                <td className="num">
-                                  {Number(item.quantity) === 0
-                                    ? 'удалить'
-                                    : `${formatQuantity(item.quantity)} ${item.unit}`}
-                                </td>
-                                <td>{item.notes ?? '—'}</td>
-                              </tr>
-                            ))
-                          )}
-                        </tbody>
-                      </table>
-                    </div>
-                  )}
-
-                  {canReviewCorrection ? (
-                    <div className="toolbar">
-                      <button
-                        type="button"
-                        className="primary"
-                        disabled={busy}
-                        onClick={approveCorrection}
-                      >
-                        Утвердить корректировку
-                      </button>
-                      <input
-                        aria-label="Причина отклонения"
-                        placeholder="Причина отклонения"
-                        value={correctionReason}
-                        onChange={(event) => setCorrectionReason(event.target.value)}
-                      />
-                      <button type="button" disabled={busy} onClick={rejectCorrection}>
-                        Отклонить
-                      </button>
-                    </div>
-                  ) : null}
-
-                  {correction.status === 'approved' ? (
-                    <p className="hint saved">
-                      Изменения применены к плану.
-                      {correction.annual_needs_reapproval
-                        ? ' Годовой план отдела нужно отправить на финальное согласование заново.'
-                        : ''}
-                    </p>
-                  ) : null}
-                  {correction.status === 'rejected' ? (
-                    <p className="hint warn">
-                      Корректировка отклонена, план не изменён. Можно создать новую.
-                    </p>
-                  ) : null}
-                </>
+                    ) : null}
+                  </>
+                </div>
               ) : null}
+
+              {appliedCorrections.length > 0 ? (
+                <SalesPlanCorrectionHistory corrections={appliedCorrections} />
+              ) : correction ? null : (
+                <div className="empty-state" data-testid="correction-history-empty">
+                  <strong>Изменений пока нет</strong>
+                  <span>
+                    Они появятся после утверждения корректировки. Отклонённые корректировки план не
+                    меняют — их итог приходит служебным сообщением.
+                  </span>
+                </div>
+              )}
             </div>
           ) : null}
 
-          {correctionEditable ? null : (
+          {mode === 'year' ? (
             <>
               <div className="toolbar">
                 <span className="hint">Клиент:</span>
@@ -1901,7 +1899,7 @@ export function SalesPlansPage({ user, focus }: { user: SessionUser; focus?: str
                 </tbody>
               </table>
             </>
-          )}
+          ) : null}
         </>
       ) : null}
       {productsDialog ? (

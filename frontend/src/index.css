@@ -2848,6 +2848,29 @@ button.primary:disabled,
   font-size: 0.8rem;
 }
 
+/* История корректировок продаж: те же раскрывающиеся строки, что в закупках. */
+.view-head h3 {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 650;
+}
+
+.correction-history {
+  margin-top: 0.75rem;
+}
+
+.correction-history .signal-toggle {
+  grid-template-columns: 1rem 6.5rem minmax(0, 1fr) 14rem 10rem;
+}
+
+.correction-history-detail {
+  padding: 0 0.6rem 0.6rem;
+}
+
+.correction-history-detail .hint {
+  margin: 0.2rem 0;
+}
+
 /* ── План закупок: позиции, график и уведомление об источнике ───────────── */
 
 .source-alert {
