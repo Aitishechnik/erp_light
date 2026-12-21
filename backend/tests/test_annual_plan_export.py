@@ -185,7 +185,6 @@ def test_comparison_xlsx_aggregates_by_manager_client_product_and_months(
     sheet = load_workbook(BytesIO(response.content)).active
     assert sheet.title == f"{NEXT_YEAR} г"
     assert [cell.value for cell in sheet[1]] == [
-        "Ключ",
         "Менеджер",
         "Клиент",
         "Код товара",
@@ -202,24 +201,23 @@ def test_comparison_xlsx_aggregates_by_manager_client_product_and_months(
         "План Октябрь",
         "План Ноябрь",
         "План Декабрь",
+        "Итого за год",
     ]
     rows = list(sheet.iter_rows(min_row=2, values_only=True))
     assert len(rows) == 6
-    by_key = {row[0]: row for row in rows}
+    by_key = {(row[0], row[1], row[2]): row for row in rows}
     assert len(by_key) == len(rows)
     first_name = "Менеджер по продажам (демо)"
     second_name = "Менеджер по продажам 2 (демо)"
 
-    def check(
-        key: str, manager: str, client_name: str, code: str, name: str, months: list[Decimal]
-    ):
-        row = by_key[key]
-        assert row[:5] == (key, manager, client_name, code, name)
-        assert all(isinstance(value, int | float) for value in row[5:])
-        assert [Decimal(str(value)) for value in row[5:]] == months
+    def check(manager: str, client_name: str, code: str, name: str, months: list[Decimal]):
+        row = by_key[(manager, client_name, code)]
+        assert row[:4] == (manager, client_name, code, name)
+        assert all(isinstance(value, int | float) for value in row[4:])
+        assert [Decimal(str(value)) for value in row[4:16]] == months
+        assert Decimal(str(row[16])) == sum(months)
 
     check(
-        f"{first_name}|ООО Ромашка|SKU-A",
         first_name,
         "ООО Ромашка",
         "SKU-A",
@@ -227,7 +225,6 @@ def test_comparison_xlsx_aggregates_by_manager_client_product_and_months(
         _monthly(m1="10", m3="5.5"),
     )
     check(
-        f"{first_name}|ООО Василёк|SKU-A",
         first_name,
         "ООО Василёк",
         "SKU-A",
@@ -235,7 +232,6 @@ def test_comparison_xlsx_aggregates_by_manager_client_product_and_months(
         _monthly(m2="7"),
     )
     check(
-        f"{first_name}|ООО Ромашка|SKU-B",
         first_name,
         "ООО Ромашка",
         "SKU-B",
@@ -243,7 +239,6 @@ def test_comparison_xlsx_aggregates_by_manager_client_product_and_months(
         _monthly(m12="2.25"),
     )
     check(
-        f"{second_name}|ООО Ромашка|SKU-A",
         second_name,
         "ООО Ромашка",
         "SKU-A",
@@ -251,7 +246,6 @@ def test_comparison_xlsx_aggregates_by_manager_client_product_and_months(
         _monthly(m1="20.25", m3="1"),
     )
     check(
-        f"{second_name}|ООО Ромашка|SKU-B",
         second_name,
         "ООО Ромашка",
         "SKU-B",
@@ -259,16 +253,17 @@ def test_comparison_xlsx_aggregates_by_manager_client_product_and_months(
         _monthly(m12="1"),
     )
     check(
-        f"{second_name}|ООО Василёк|SKU-B",
         second_name,
         "ООО Василёк",
         "SKU-B",
         "Товар B",
         _monthly(m7="3.333"),
     )
-    assert sheet.freeze_panes == "F2"
+    assert Decimal(str(by_key[(first_name, "ООО Ромашка", "SKU-A")][16])) == Decimal("15.5")
+    assert sheet.cell(2, 17).number_format == "#,##0.###"
+    assert sheet.freeze_panes == "E2"
     assert sheet.auto_filter.ref == "A1:Q7"
-    assert sheet.cell(2, 6).number_format == "#,##0.###"
+    assert sheet.cell(2, 5).number_format == "#,##0.###"
 
     login("import")
     assert client.get(f"/api/v1/annual-sales-plans/{NEXT_YEAR}/comparison.xlsx").status_code == 403
@@ -318,20 +313,20 @@ def test_comparison_xlsx_matches_future_position_by_name(
     assert response.status_code == 200, response.text
     sheet = load_workbook(BytesIO(response.content)).active
     rows = list(sheet.iter_rows(min_row=2, values_only=True))
-    by_code = {row[3]: row for row in rows}
+    by_code = {row[2]: row for row in rows}
     assert len(rows) == 2
     assert set(by_code) == {"REAL-1", "БУД-BBBBBB"}
 
     manager = "Менеджер по продажам (демо)"
     merged = by_code["REAL-1"]
-    assert merged[0] == f"{manager}|ООО Ромашка|REAL-1"
-    assert merged[1:5] == (manager, "ООО Ромашка", "REAL-1", regular.name)
-    assert [Decimal(str(value)) for value in merged[5:]] == _monthly(m1="15", m2="4")
+    assert merged[:4] == (manager, "ООО Ромашка", "REAL-1", regular.name)
+    assert [Decimal(str(value)) for value in merged[4:16]] == _monthly(m1="15", m2="4")
+    assert merged[16] == 19
 
     unmatched = by_code["БУД-BBBBBB"]
-    assert unmatched[0] == f"{manager}|ООО Ромашка|БУД-BBBBBB"
-    assert unmatched[1:5] == (manager, "ООО Ромашка", "БУД-BBBBBB", new_future.name)
-    assert [Decimal(str(value)) for value in unmatched[5:]] == _monthly(m5="9")
+    assert unmatched[:4] == (manager, "ООО Ромашка", "БУД-BBBBBB", new_future.name)
+    assert [Decimal(str(value)) for value in unmatched[4:16]] == _monthly(m5="9")
+    assert unmatched[16] == 9
 
 
 def test_comparison_xlsx_does_not_guess_ambiguous_future_name(
@@ -369,7 +364,7 @@ def test_comparison_xlsx_does_not_guess_ambiguous_future_name(
     assert response.status_code == 200, response.text
     sheet = load_workbook(BytesIO(response.content)).active
     rows = list(sheet.iter_rows(min_row=2, values_only=True))
-    assert {row[3] for row in rows} == {"REAL-1", "REAL-2", "БУД-CCCCCC"}
+    assert {row[2] for row in rows} == {"REAL-1", "REAL-2", "БУД-CCCCCC"}
 
 
 def test_comparison_xlsx_neutralizes_formula_like_text(
@@ -402,9 +397,10 @@ def test_comparison_xlsx_neutralizes_formula_like_text(
     response = client.get(f"/api/v1/annual-sales-plans/{NEXT_YEAR}/comparison.xlsx")
     assert response.status_code == 200, response.text
     sheet = load_workbook(BytesIO(response.content)).active
-    assert sheet["C2"].value == '\'=HYPERLINK("https://example.invalid")'
-    assert sheet["D2"].value == "'=1+1"
-    assert sheet["E2"].value == '\'=WEBSERVICE("https://example.invalid")'
+    assert sheet["B2"].value == '\'=HYPERLINK("https://example.invalid")'
+    assert sheet["C2"].value == "'=1+1"
+    assert sheet["D2"].value == '\'=WEBSERVICE("https://example.invalid")'
+    assert sheet["B2"].data_type == "s"
     assert sheet["C2"].data_type == "s"
     assert sheet["D2"].data_type == "s"
-    assert sheet["E2"].data_type == "s"
+    assert sheet["Q2"].value == 1

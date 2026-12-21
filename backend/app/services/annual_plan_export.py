@@ -2,8 +2,8 @@
 
 «Итог по позициям» повторяет вкладку страницы годового плана: та же группировка
 по товару и то же округление количества до тысячных, что и на экране. Выгрузка
-для сравнения — одна строка на менеджера × клиента × товар и 12 количеств по
-месяцам, чтобы её можно было сопоставлять с внешними файлами через ВПР.
+для сравнения — одна строка на менеджера × клиента × товар, 12 количеств по
+месяцам и итог за год, чтобы её можно было сопоставлять с внешними файлами через ВПР.
 """
 
 from __future__ import annotations
@@ -40,12 +40,12 @@ MONTH_HEADERS = (
     "План Декабрь",
 )
 COMPARISON_HEADERS = (
-    "Ключ",
     "Менеджер",
     "Клиент",
     "Код товара",
     "Наименование товара",
     *MONTH_HEADERS,
+    "Итого за год",
 )
 _QUANTITY_FORMAT = "#,##0.###"
 _THOUSANDTH = Decimal("0.001")
@@ -225,11 +225,10 @@ def _comparison_rows(items: list[AnnualSalesPlanItemOut]) -> list[_ComparisonRow
 
 
 def comparison_workbook(items: Iterable[AnnualSalesPlanItemOut], year: int) -> bytes:
-    """Собрать книгу для сравнения: менеджер, клиент, товар и 12 месяцев.
+    """Собрать книгу для сравнения: менеджер, клиент, товар, 12 месяцев и итог.
 
     В файле нет формул, объединённых ячеек и итоговых строк: только шапка и
-    числовые количества. Ключ (``Менеджер|Клиент|Код товара``) стоит первым,
-    чтобы его можно было использовать как искомое значение ВПР.
+    числовые количества. Итог за год — сумма 12 количеств этой же строки.
     """
     workbook = Workbook()
     sheet = workbook.active
@@ -239,30 +238,31 @@ def comparison_workbook(items: Iterable[AnnualSalesPlanItemOut], year: int) -> b
         cell.font = Font(bold=True)
 
     for row in _comparison_rows(list(items)):
-        key = f"{row.manager_name}|{row.client_name}|{row.product_code}"
+        total = sum(row.months, Decimal(0))
         sheet.append(
             [
-                _safe_text(key),
                 _safe_text(row.manager_name),
                 _safe_text(row.client_name),
                 _safe_text(row.product_code),
                 _safe_text(row.product_name),
                 *(quantity if quantity else 0 for quantity in row.months),
+                total if total else 0,
             ]
         )
         last_row = sheet[sheet.max_row]
-        for cell in last_row[:5]:
+        for cell in last_row[:4]:
             cell.data_type = "s"
-        for cell in last_row[5:]:
+        for cell in last_row[4:]:
             cell.number_format = _QUANTITY_FORMAT
 
-    sheet.freeze_panes = "F2"
+    sheet.freeze_panes = "E2"
     last_column = get_column_letter(len(COMPARISON_HEADERS))
     sheet.auto_filter.ref = f"A1:{last_column}{sheet.max_row}"
-    for letter, width in {"A": 46, "B": 24, "C": 30, "D": 16, "E": 55}.items():
+    for letter, width in {"A": 24, "B": 30, "C": 16, "D": 55}.items():
         sheet.column_dimensions[letter].width = width
-    for index in range(6, len(COMPARISON_HEADERS) + 1):
+    for index in range(5, 5 + len(MONTH_HEADERS)):
         sheet.column_dimensions[get_column_letter(index)].width = 16
+    sheet.column_dimensions[last_column].width = 18
 
     buffer = BytesIO()
     workbook.save(buffer)

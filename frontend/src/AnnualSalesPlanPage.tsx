@@ -375,7 +375,7 @@ export function AnnualSalesPlanPage({ user, focus }: { user: SessionUser; focus?
                 className="download-link"
                 href={annualSalesPlanComparisonXlsxUrl(year)}
                 download
-                title="Весь год: менеджер, клиент, код и наименование товара, количество по месяцам — без учёта фильтра"
+                title="Весь год: менеджер, клиент, код и наименование товара, количество по месяцам и итог за год — без учёта фильтра"
               >
                 Скачать для сравнения XLSX
               </a>
