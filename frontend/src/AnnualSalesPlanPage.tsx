@@ -3,6 +3,7 @@ import {
   type AnnualSalesPlan,
   type AnnualSalesPlanItem,
   annualSalesPlanAction,
+  annualSalesPlanComparisonXlsxUrl,
   annualSalesPlanPositionsXlsxUrl,
   can,
   errorMessage,
@@ -369,6 +370,16 @@ export function AnnualSalesPlanPage({ user, focus }: { user: SessionUser; focus?
                 </option>
               ))}
             </select>
+            {annual.items.length > 0 ? (
+              <a
+                className="download-link"
+                href={annualSalesPlanComparisonXlsxUrl(year)}
+                download
+                title="Весь год: менеджер, клиент, код и наименование товара, количество по месяцам — без учёта фильтра"
+              >
+                Скачать для сравнения XLSX
+              </a>
+            ) : null}
           </div>
 
           <div className="purchase-table">

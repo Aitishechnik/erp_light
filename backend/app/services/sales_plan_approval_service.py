@@ -128,6 +128,7 @@ def _annual_items(plans: dict[object, SalesPlan]) -> list[AnnualSalesPlanItemOut
                     product_id=item.product_id,
                     product_code=item.product.code,
                     product_name=item.product.name,
+                    product_is_future=item.product.is_future,
                     unit=item.product.unit,
                     month=item.month,
                     quantity=item.quantity,

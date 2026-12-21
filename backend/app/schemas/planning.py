@@ -412,6 +412,7 @@ class AnnualSalesPlanItemOut(BaseModel):
     product_id: uuid.UUID
     product_code: str
     product_name: str
+    product_is_future: bool = False
     unit: str
     month: int
     quantity: Decimal

@@ -44,6 +44,20 @@ def download_positions(year: int, user: CurrentUser, db: DbSession) -> Response:
     )
 
 
+@router.get("/annual-sales-plans/{year}/comparison.xlsx")
+def download_comparison(year: int, user: CurrentUser, db: DbSession) -> Response:
+    """Скачать план по менеджерам, клиентам и товарам с количествами по месяцам."""
+    try:
+        plan = service.get_annual(db, user, year)
+    except AnnualPlanError as exc:
+        raise _fail(exc) from exc
+    return Response(
+        content=export.comparison_workbook(plan.items, year),
+        media_type=export.MEDIA_TYPE_XLSX,
+        headers={"Content-Disposition": export.comparison_content_disposition(year)},
+    )
+
+
 @router.post("/annual-sales-plans/{year}/submit", response_model=AnnualSalesPlanOut)
 def submit(year: int, user: CurrentUser, db: DbSession) -> AnnualSalesPlanOut:
     """Коммерческий директор отправляет годовой план на финальное согласование."""

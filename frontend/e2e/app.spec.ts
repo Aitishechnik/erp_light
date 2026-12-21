@@ -957,6 +957,10 @@ test('коммерческий директор отправляет годов�
   await openSection(page, 'Планирование', 'Годовой план отдела')
   await expect(page.getByTestId('annual-status')).toContainText('Не отправлен')
   await expect(page.getByTestId('annual-managers')).toContainText('Иван Петров')
+  await expect(page.getByRole('link', { name: 'Скачать для сравнения XLSX' })).toHaveAttribute(
+    'href',
+    `/api/v1/annual-sales-plans/${YEAR}/comparison.xlsx`,
+  )
 
   await page.getByRole('tab', { name: 'Итог по позициям' }).click()
   await expect(page.getByTestId('annual-position-totals')).toContainText('SKU-1')

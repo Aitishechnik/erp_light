@@ -321,6 +321,30 @@ describe('AnnualSalesPlanPage', () => {
     )
   })
 
+  it('даёт скачать весь год для сравнения независимо от фильтра менеджера', async () => {
+    const user = userEvent.setup()
+    mockApi({ '/annual-sales-plans': { body: annual() } })
+    render(<AnnualSalesPlanPage user={COMMERCIAL} />)
+
+    const link = await screen.findByRole('link', { name: 'Скачать для сравнения XLSX' })
+    expect(link).toHaveAttribute('href', `/api/v1/annual-sales-plans/${YEAR}/comparison.xlsx`)
+    expect(link).toHaveAttribute('download')
+
+    await user.selectOptions(screen.getByLabelText('Менеджер'), 'sm-1')
+    expect(screen.getByRole('link', { name: 'Скачать для сравнения XLSX' })).toHaveAttribute(
+      'href',
+      `/api/v1/annual-sales-plans/${YEAR}/comparison.xlsx`,
+    )
+  })
+
+  it('не показывает ссылку для сравнения, когда утверждённых строк нет', async () => {
+    mockApi({ '/annual-sales-plans': { body: annual({ items: [] }) } })
+    render(<AnnualSalesPlanPage user={COMMERCIAL} />)
+
+    expect(await screen.findByTestId('annual-empty')).toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: 'Скачать для сравнения XLSX' })).toBeNull()
+  })
+
   it('реагирует на смену года в адресе', async () => {
     mockApi({ '/annual-sales-plans': { body: annual() } })
     const { rerender } = render(<AnnualSalesPlanPage user={COMMERCIAL} focus={[String(YEAR)]} />)

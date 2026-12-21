@@ -307,6 +307,7 @@ export type AnnualSalesPlanItem = {
   product_id: string
   product_code: string
   product_name: string
+  product_is_future?: boolean
   unit: string
   month: number
   quantity: string
@@ -1415,6 +1416,10 @@ export function fetchAnnualSalesPlan(year: number): Promise<AnnualSalesPlan> {
 
 export function annualSalesPlanPositionsXlsxUrl(year: number): string {
   return `/api/v1/annual-sales-plans/${year}/positions.xlsx`
+}
+
+export function annualSalesPlanComparisonXlsxUrl(year: number): string {
+  return `/api/v1/annual-sales-plans/${year}/comparison.xlsx`
 }
 
 export function annualSalesPlanAction(
