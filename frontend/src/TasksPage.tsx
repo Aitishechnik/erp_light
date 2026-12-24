@@ -23,6 +23,8 @@ import {
   type TaskPriority,
   type TaskStep,
   taskFileUrl,
+  updateTask,
+  uploadTaskReportFile,
 } from './api'
 import {
   barGeometry,
@@ -40,9 +42,8 @@ const DAY_WIDTH = 26
 /** Кто ставит задачи: коммерческий и исполнительный директора. */
 
 const PRIORITIES: { value: TaskPriority; title: string }[] = [
-  { value: 'green', title: 'Низкий' },
-  { value: 'yellow', title: 'Обычный' },
-  { value: 'red', title: 'Высокий' },
+  { value: 'normal', title: 'Обычный' },
+  { value: 'high', title: 'Высокий' },
 ]
 
 const STATUS_OPTIONS = [
@@ -197,13 +198,13 @@ export function TasksPage({ user, focus }: { user: SessionUser; focus: string[] 
           <h1>Задачи</h1>
           <div className="page-legend">
             <span className="legend-item">
-              <i className="priority-dot green" /> низкий приоритет
+              <i className="priority-dot normal" /> обычный
             </span>
             <span className="legend-item">
-              <i className="priority-dot yellow" /> обычный
+              <i className="priority-dot high" /> высокий
             </span>
             <span className="legend-item">
-              <i className="priority-dot red" /> высокий
+              <i className="priority-dot done" /> выполнена
             </span>
             <span className="legend-item">
               <span className="legend-overdue">просрочка</span>
@@ -364,7 +365,7 @@ export function TasksPage({ user, focus }: { user: SessionUser; focus: string[] 
                   const isOpen = expanded.includes(task.id)
                   return (
                     <div key={task.id}>
-                      <div className={`gantt-row priority-${task.priority}`}>
+                      <div className={`gantt-row priority-${task.priority} status-${task.status}`}>
                         <div className="gantt-label" style={{ width: LABEL_WIDTH }}>
                           {task.steps.length > 0 ? (
                             <button
@@ -378,7 +379,12 @@ export function TasksPage({ user, focus }: { user: SessionUser; focus: string[] 
                           ) : (
                             <span className="gantt-expand-spacer" aria-hidden="true" />
                           )}
-                          <span className={`priority-dot ${task.priority}`} aria-hidden="true" />
+                          <span
+                            className={`priority-dot ${
+                              task.status === 'done' ? 'done' : task.priority
+                            }`}
+                            aria-hidden="true"
+                          />
                           <div className="gantt-label-main">
                             <button
                               type="button"
@@ -402,6 +408,9 @@ export function TasksPage({ user, focus }: { user: SessionUser; focus: string[] 
                                   просрочено на {task.days_overdue} дн.
                                 </span>
                               ) : null}
+                              {task.status === 'done' ? (
+                                <span className="gantt-done">выполнена</span>
+                              ) : null}
                             </div>
                           </div>
                         </div>
@@ -417,7 +426,11 @@ export function TasksPage({ user, focus }: { user: SessionUser; focus: string[] 
                               style={{ width: `${Math.min(100, Math.max(0, task.progress))}%` }}
                             />
                             <span className="gantt-bar-text">
-                              {task.progress > 0 ? `${task.progress}%` : task.status_title}
+                              {task.status === 'done'
+                                ? 'Выполнена'
+                                : task.progress > 0
+                                  ? `${task.progress}%`
+                                  : task.status_title}
                             </span>
                           </div>
                         </div>
@@ -490,7 +503,7 @@ function NewTaskForm({
 }) {
   const [title, setTitle] = useState('')
   const [description, setDescription] = useState('')
-  const [priority, setPriority] = useState<TaskPriority>('yellow')
+  const [priority, setPriority] = useState<TaskPriority>('normal')
   const [startDate, setStartDate] = useState(todayIso())
   const [dueDate, setDueDate] = useState(addDaysIso(todayIso(), 7))
   const [assigneeId, setAssigneeId] = useState('')
@@ -645,6 +658,12 @@ function TaskCard({
   const [moveStart, setMoveStart] = useState('')
   const [moveDue, setMoveDue] = useState('')
   const [moveSteps, setMoveSteps] = useState(true)
+  const [editing, setEditing] = useState(false)
+  const [editTitle, setEditTitle] = useState('')
+  const [editDescription, setEditDescription] = useState('')
+  const [editPriority, setEditPriority] = useState<TaskPriority>('normal')
+  const [editAssignee, setEditAssignee] = useState('')
+  const [editPeople, setEditPeople] = useState<TaskAssignee[]>([])
 
   const load = useCallback(async () => {
     try {
@@ -698,6 +717,10 @@ function TaskCard({
   const openSteps = task.steps.filter((step) => !step.is_done)
   const selectedDep = options.find((row) => row.id === depTaskId) ?? null
   const chosenStep = task.steps.find((step) => step.id === reportStep) ?? null
+  const editAssigneeOptions = editPeople.some((person) => person.id === task.assignee_id)
+    ? editPeople
+    : [{ id: task.assignee_id, full_name: task.assignee_name, role_title: '' }, ...editPeople]
+  const canManageFiles = !isClosed && (task.actions.can_report || task.actions.can_edit)
 
   /** Быстрый отчёт по этапу: выбираем этап в форме и уводим к ней. */
   const reportOnStep = (step: TaskStep) => {
@@ -707,6 +730,20 @@ function TaskCard({
     if (form && typeof form.scrollIntoView === 'function') {
       form.scrollIntoView({ behavior: 'smooth', block: 'center' })
     }
+  }
+
+  const openEdit = () => {
+    setEditTitle(task.title)
+    setEditDescription(task.description ?? '')
+    setEditPriority(task.priority)
+    setEditAssignee(task.assignee_id)
+    setEditPeople([])
+    setMoving(false)
+    setEditing(true)
+    setError('')
+    fetchTaskAssignees()
+      .then(setEditPeople)
+      .catch((err) => setError(errorMessage(err)))
   }
 
   const addReport = async (event: FormEvent) => {
@@ -823,11 +860,17 @@ function TaskCard({
           </button>
         ) : null}
         {task.actions.can_edit ? (
+          <button type="button" className="btn-link" disabled={busy} onClick={openEdit}>
+            Редактировать
+          </button>
+        ) : null}
+        {task.actions.can_edit ? (
           <button
             type="button"
             className="btn-link"
             disabled={busy}
             onClick={() => {
+              setEditing(false)
               setMoveStart(task.start_date)
               setMoveDue(task.due_date)
               setMoveSteps(true)
@@ -880,6 +923,92 @@ function TaskCard({
           Удалить задачу нельзя: по ней уже есть отчёты — история сохраняется. Чтобы снять её с
           работы, нажмите «Отозвать задачу».
         </p>
+      ) : null}
+
+      {editing ? (
+        <form
+          className="task-form"
+          onSubmit={(event) => {
+            event.preventDefault()
+            if (!editTitle.trim()) {
+              setError('Название задачи обязательно')
+              return
+            }
+            if (!editAssignee) {
+              setError('Выберите исполнителя')
+              return
+            }
+            void run(async () => {
+              await updateTask(task.id, {
+                title: editTitle.trim(),
+                description: editDescription.trim(),
+                priority: editPriority,
+                assignee_id: editAssignee,
+              })
+              setEditing(false)
+            })
+          }}
+        >
+          <h2>Редактировать задачу</h2>
+          <label>
+            Название
+            <input
+              value={editTitle}
+              onChange={(event) => setEditTitle(event.target.value)}
+              maxLength={255}
+            />
+          </label>
+          <label>
+            Описание
+            <textarea
+              value={editDescription}
+              onChange={(event) => setEditDescription(event.target.value)}
+              rows={3}
+            />
+          </label>
+          <div className="task-form-row">
+            <div className="field">
+              <span>Приоритет</span>
+              <div className="priority-picker">
+                {PRIORITIES.map((option) => (
+                  <button
+                    key={option.value}
+                    type="button"
+                    className={`priority-chip ${option.value}${
+                      editPriority === option.value ? ' active' : ''
+                    }`}
+                    aria-pressed={editPriority === option.value}
+                    onClick={() => setEditPriority(option.value)}
+                  >
+                    {option.title}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <label>
+              Исполнитель
+              <select
+                value={editAssignee}
+                onChange={(event) => setEditAssignee(event.target.value)}
+              >
+                {editAssigneeOptions.map((person) => (
+                  <option key={person.id} value={person.id}>
+                    {person.full_name}
+                    {person.role_title ? ` — ${person.role_title}` : ''}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+          <div className="task-form-actions">
+            <button type="submit" className="btn-primary" disabled={busy}>
+              Сохранить изменения
+            </button>
+            <button type="button" className="btn-link" onClick={() => setEditing(false)}>
+              Отмена
+            </button>
+          </div>
+        </form>
       ) : null}
 
       {moving ? (
@@ -1131,7 +1260,7 @@ function TaskCard({
                       {file.original_name}
                     </a>
                     <span className="hint"> · {fileSize(file.size_bytes)}</span>
-                    {task.actions.can_report ? (
+                    {canManageFiles ? (
                       <button
                         type="button"
                         className="btn-link danger"
@@ -1144,6 +1273,30 @@ function TaskCard({
                   </li>
                 ))}
               </ul>
+            ) : null}
+            {canManageFiles ? (
+              <form
+                className="task-file-form"
+                onSubmit={(event) => {
+                  event.preventDefault()
+                  const form = event.currentTarget
+                  const input = form.elements.namedItem('file')
+                  if (!(input instanceof HTMLInputElement) || !input.files?.[0]) return
+                  const file = input.files[0]
+                  void run(async () => {
+                    await uploadTaskReportFile(task.id, report.id, file)
+                    form.reset()
+                  })
+                }}
+              >
+                <label>
+                  Добавить файл к отчёту
+                  <input type="file" name="file" />
+                </label>
+                <button type="submit" className="btn-link" disabled={busy}>
+                  Прикрепить файл
+                </button>
+              </form>
             ) : null}
           </li>
         ))}
@@ -1227,6 +1380,11 @@ function TaskCard({
           {!chosenStep && openSteps.length > 0 ? (
             <p className="hint">
               Пока есть открытые этапы, задачу закрыть нельзя: закройте их отчётами.
+            </p>
+          ) : null}
+          {!chosenStep && task.steps.length > 0 && openSteps.length === 0 ? (
+            <p className="hint">
+              Все этапы закрыты. Отправьте финальный отчёт, чтобы завершить задачу.
             </p>
           ) : null}
           <label>

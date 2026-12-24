@@ -12,14 +12,17 @@ import sys
 import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
+from datetime import date, timedelta
 from pathlib import Path
 from types import ModuleType
+from typing import Any
 
 import psycopg
 import pytest
 from psycopg.rows import dict_row
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import URL, Engine, make_url
+from sqlalchemy.exc import IntegrityError
 
 import app.models  # noqa: F401 — регистрирует все таблицы
 from app.config import get_settings
@@ -41,7 +44,7 @@ def _raw_dsn(url: URL) -> str:
 
 
 @contextmanager
-def _scratch_schema() -> Iterator[tuple[str, URL, psycopg.Connection]]:
+def _scratch_schema() -> Iterator[tuple[str, URL, psycopg.Connection[dict[str, Any]]]]:
     url = _test_url()
     schema = "task3_test_" + uuid.uuid4().hex[:12]
     admin = psycopg.connect(_raw_dsn(url), autocommit=True, row_factory=dict_row)
@@ -89,10 +92,11 @@ def test_clean_create_all_then_all_migrations_is_idempotent() -> None:
             with engine.begin() as conn:
                 done = apply_pending(conn)
             assert done == sorted(path.name for path in MIGRATIONS_DIR.glob("*.sql"))
-            assert done[-3:] == [
+            assert done[-4:] == [
                 "009_data_checks.sql",
                 "010_fix_audit_followup.sql",
                 "011_purchase_plan_templates.sql",
+                "012_task_priorities.sql",
             ]
             with engine.begin() as conn:
                 assert apply_pending(conn) == []
@@ -110,6 +114,96 @@ def test_clean_create_all_then_all_migrations_is_idempotent() -> None:
                     )
                 ).one()
             assert (check_count, valid_count) == (56, 56)
+        finally:
+            engine.dispose()
+
+
+def test_012_converts_old_task_priorities_and_is_idempotent() -> None:
+    """Старые green/yellow становятся normal, red — high; CHECK больше не пускает цвета."""
+    with _scratch_schema() as (schema, url, _conn):
+        engine = _engine(url, schema)
+        try:
+            Base.metadata.create_all(engine)
+            with engine.begin() as conn:
+                assert apply_pending(conn)
+            user_id = uuid.uuid4()
+            start = date.today()
+            with engine.begin() as conn:
+                conn.execute(
+                    text("delete from schema_migrations " "where name = '012_task_priorities.sql'")
+                )
+                conn.execute(text("alter table tasks drop constraint ck_tasks_task_priority"))
+                conn.execute(
+                    text(
+                        "alter table tasks add constraint ck_tasks_task_priority "
+                        "check (priority in ('green', 'yellow', 'red'))"
+                    )
+                )
+                conn.execute(
+                    text(
+                        "insert into users "
+                        "(id, login, full_name, role, password_hash, is_active) "
+                        "values (:id, 'migration_user', 'Миграция', "
+                        "'sales_manager', 'not-a-password', true)"
+                    ),
+                    {"id": user_id},
+                )
+                for title, priority in (
+                    ("Бывшая зелёная", "green"),
+                    ("Бывшая жёлтая", "yellow"),
+                    ("Бывшая красная", "red"),
+                ):
+                    conn.execute(
+                        text(
+                            "insert into tasks "
+                            "(id, title, priority, status, progress, start_date, due_date, "
+                            "assignee_id, created_by_id) "
+                            "values (:id, :title, :priority, 'in_progress', 0, :start, :due, "
+                            ":user_id, :user_id)"
+                        ),
+                        {
+                            "id": uuid.uuid4(),
+                            "title": title,
+                            "priority": priority,
+                            "start": start,
+                            "due": start + timedelta(days=2),
+                            "user_id": user_id,
+                        },
+                    )
+            with engine.begin() as conn:
+                assert apply_pending(conn) == ["012_task_priorities.sql"]
+                rows = {
+                    str(title): str(priority)
+                    for title, priority in conn.execute(
+                        text("select title, priority from tasks")
+                    ).all()
+                }
+            assert rows == {
+                "Бывшая зелёная": "normal",
+                "Бывшая жёлтая": "normal",
+                "Бывшая красная": "high",
+            }
+            with engine.begin() as conn:
+                assert apply_pending(conn) == []
+            with (
+                pytest.raises(IntegrityError, match="task_priority"),
+                engine.begin() as conn,
+            ):
+                conn.execute(
+                    text(
+                        "insert into tasks "
+                        "(id, title, priority, status, progress, start_date, due_date, "
+                        "assignee_id, created_by_id) "
+                        "values (:id, 'Цветной приоритет', 'green', 'in_progress', 0, "
+                        ":start, :due, :user_id, :user_id)"
+                    ),
+                    {
+                        "id": uuid.uuid4(),
+                        "start": start,
+                        "due": start + timedelta(days=2),
+                        "user_id": user_id,
+                    },
+                )
         finally:
             engine.dispose()
 
@@ -386,8 +480,12 @@ def test_compat_atomic_rolls_back_ddl_if_migration_fails(tmp_path: Path) -> None
         assert applied == []
         assert migrated == []
         assert failed and failed[0]["kind"] == "atomic_rollback"
-        assert conn.execute("SELECT to_regclass('audit_events') AS t").fetchone()["t"] is None
-        assert conn.execute("SELECT to_regclass('schema_migrations') AS t").fetchone()["t"] is None
+        audit_table = conn.execute("SELECT to_regclass('audit_events') AS t").fetchone()
+        migrations_table = conn.execute("SELECT to_regclass('schema_migrations') AS t").fetchone()
+        assert audit_table is not None
+        assert migrations_table is not None
+        assert audit_table["t"] is None
+        assert migrations_table["t"] is None
 
 
 def test_compat_residual_changes_is_blocker() -> None:
@@ -400,4 +498,6 @@ def test_compat_residual_changes_is_blocker() -> None:
         assert migrated == []
         assert failed and failed[0]["kind"] == "residual_changes"
         assert len(failed[0]["changes"]) > 0
-        assert conn.execute("SELECT to_regclass('audit_events') AS t").fetchone()["t"] is None
+        audit_table = conn.execute("SELECT to_regclass('audit_events') AS t").fetchone()
+        assert audit_table is not None
+        assert audit_table["t"] is None

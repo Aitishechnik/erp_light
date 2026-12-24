@@ -70,7 +70,8 @@ from app.schemas.tasks import (
     TaskStepUpdate,
     TaskUpdate,
 )
-from app.services import audit_service
+from app.services import access_service, audit_service
+from app.services.month_lock import LOCK_NAMESPACE
 
 # Кому можно ставить задачу — зависит от того, кто ставит.
 ASSIGNABLE_BY: dict[str, tuple[str, ...]] = {
@@ -84,6 +85,11 @@ ASSIGNABLE_BY: dict[str, tuple[str, ...]] = {
 
 # Куда складываем файлы отчётов. Каталог вне git (data/ в .gitignore).
 ATTACHMENTS_DIR = ROOT_DIR / "data" / "attachments"
+
+# Граф зависимостей меняют сразу несколько строк задач. Один транзакционный
+# advisory-lock сериализует эти операции между соединениями и не даёт взаимных
+# блокировок: порядок строк в графе заранее не определён.
+DEPENDENCY_GRAPH_LOCK_KEY = 1
 
 
 class TaskError(Exception):
@@ -101,6 +107,11 @@ def _today() -> date:
 
 def _now() -> datetime:
     return datetime.now(UTC)
+
+
+def _lock_dependency_graph(db: Session) -> None:
+    """Сериализовать операции, меняющие рёбра зависимостей или сдвигающие зависимые."""
+    db.execute(select(func.pg_advisory_xact_lock(LOCK_NAMESPACE, DEPENDENCY_GRAPH_LOCK_KEY)))
 
 
 def _is_overseer(user: User) -> bool:
@@ -139,7 +150,7 @@ def _check_dates(start: date, due: date, *, what: str = "Сроки задачи
 
 def _check_priority(priority: str) -> None:
     if priority not in TASK_PRIORITIES:
-        raise TaskError("Приоритет: зелёный, жёлтый или красный", status_code=422)
+        raise TaskError("Приоритет: обычный или высокий", status_code=422)
 
 
 def _clean_title(value: str, what: str) -> str:
@@ -213,18 +224,42 @@ def _load(db: Session, task_id: uuid.UUID, *, lock: bool = False) -> Task:
     return task
 
 
+def _has_task_view(db: Session, person: User, cache: dict[str, bool] | None = None) -> bool:
+    """Видит ли сотрудник «Задачи»: исполнитель без доступа не увидит назначение."""
+    if person.role == ROLE_ADMIN:
+        return True
+    if cache is not None and person.role in cache:
+        return cache[person.role]
+    rights = access_service.level_rights(db, person.role).get("tasks")
+    visible = bool(rights and "view" in rights.actions)
+    if cache is not None:
+        cache[person.role] = visible
+    return visible
+
+
+def _assignee_candidates(db: Session, author: User) -> list[User]:
+    """Кого можно назначить с учётом и прав постановщика, и доступа исполнителя."""
+    allowed_roles = ASSIGNABLE_BY.get(author.role)
+    statement = select(User).where(User.is_active.is_(True))
+    if allowed_roles is not None:
+        statement = statement.where(User.role.in_(allowed_roles))
+    people = db.execute(statement.order_by(User.full_name)).scalars().all()
+    cache: dict[str, bool] = {}
+    return [person for person in people if _has_task_view(db, person, cache)]
+
+
 def _assignee(db: Session, assignee_id: uuid.UUID | None, author: User) -> User:
     if assignee_id is None:
         raise TaskError("Выберите исполнителя задачи", status_code=422)
     person = db.get(User, assignee_id)
     if person is None or not person.is_active:
         raise TaskError("Исполнитель не найден или отключён", status_code=422)
-    allowed = ASSIGNABLE_BY.get(author.role, ())
-    if author.role == ROLE_ADMIN:
-        return person
-    if person.role not in allowed:
+    allowed = ASSIGNABLE_BY.get(author.role)
+    if allowed is not None and person.role not in allowed:
         titles = ", ".join(ROLE_TITLES.get(role, role) for role in allowed)
         raise TaskError(f"Эту задачу может исполнять: {titles}", status_code=422)
+    if not _has_task_view(db, person):
+        raise TaskError("Исполнитель не имеет доступа к разделу «Задачи»", status_code=422)
     return person
 
 
@@ -324,6 +359,9 @@ def _freeze_start(db: Session, user: User, dependent: Task, *, target: date | No
     Без ``target`` берём сегодняшний день (мастер закрыт). При снятии
     зависимости передаём дату, на которой задача остановилась.
     """
+    # Перечитываем под блокировкой: пока мастер завершался, зависимую могли
+    # перенести или изменить в другой транзакции. Иначе её даты затираются.
+    dependent = _load(db, dependent.id, lock=True)
     if dependent.status in CLOSED_TASK_STATUSES or _blocked_by(dependent):
         return
     if target is None:
@@ -333,16 +371,15 @@ def _freeze_start(db: Session, user: User, dependent: Task, *, target: date | No
         if dep.released_at is None:
             dep.released_at = released_at
     shift = (target - dependent.start_date).days
-    if shift == 0:
-        return
-    dependent.start_date = dependent.start_date + timedelta(days=shift)
-    dependent.due_date = dependent.due_date + timedelta(days=shift)
-    for step in dependent.steps:
-        if step.is_done:
-            continue
-        step.start_date = step.start_date + timedelta(days=shift)
-        step.due_date = step.due_date + timedelta(days=shift)
-    _renumber(dependent)
+    if shift != 0:
+        dependent.start_date = dependent.start_date + timedelta(days=shift)
+        dependent.due_date = dependent.due_date + timedelta(days=shift)
+        for step in dependent.steps:
+            if step.is_done:
+                continue
+            step.start_date = step.start_date + timedelta(days=shift)
+            step.due_date = step.due_date + timedelta(days=shift)
+        _renumber(dependent)
     dependent.updated_at = _now()
     _record(
         db,
@@ -360,8 +397,17 @@ def _unfreeze_dependents(db: Session, user: User, master: Task) -> None:
     ids = db.execute(
         select(TaskDependency.task_id).where(TaskDependency.depends_on_task_id == master.id)
     ).scalars()
-    for dependent_id in set(ids):
-        _freeze_start(db, user, _load(db, dependent_id))
+    for dependent_id in sorted(set(ids), key=str):
+        dependent = _load(db, dependent_id)
+        waiting = [
+            dep
+            for dep in dependent.dependencies
+            if dep.depends_on_task_id == master.id
+            and dep.released_at is None
+            and _dep_satisfied(dep)
+        ]
+        if waiting:
+            _freeze_start(db, user, dependent)
 
 
 def _dependent_tasks(db: Session, master: Task) -> list[Task]:
@@ -496,9 +542,6 @@ def _progress(task: Task) -> int:
         closed = sum(1 for step in task.steps if step.is_done)
         return round(closed / len(task.steps) * 100)
     reports = _reports(task)
-    if reports and reports[-1].kind == "final":
-        # Задачу закрыли и вернули в работу: показываем «почти готово», а не 100 %.
-        return 90
     return reports[-1].progress if reports else 0
 
 
@@ -699,19 +742,15 @@ def get_task(db: Session, user: User, task_id: uuid.UUID) -> TaskDetailOut:
 
 def list_assignees(db: Session, user: User) -> list[TaskAssigneeOut]:
     """Кого можно назначить: список зависит от роли постановщика."""
-    _require_creator(user)
-    statement = select(User).where(User.is_active.is_(True))
-    if user.role != ROLE_ADMIN:
-        roles = ASSIGNABLE_BY.get(user.role, ())
-        statement = statement.where(User.role.in_(roles))
-    users = db.execute(statement.order_by(User.full_name))
+    if not (can(user, "tasks", "create") or can(user, "tasks", "manage")):
+        raise TaskError("Назначать исполнителей вам недоступно", status_code=403)
     return [
         TaskAssigneeOut(
             id=person.id,
             full_name=person.full_name,
             role_title=ROLE_TITLES.get(person.role, person.role),
         )
-        for person in users.scalars().all()
+        for person in _assignee_candidates(db, user)
     ]
 
 
@@ -726,7 +765,6 @@ def create_task(db: Session, user: User, payload: TaskCreate) -> TaskDetailOut:
         description=(payload.description or "").strip() or None,
         priority=payload.priority,
         status="in_progress",
-        progress=0,
         start_date=payload.start_date,
         due_date=payload.due_date,
         assignee_id=assignee.id,
@@ -737,7 +775,7 @@ def create_task(db: Session, user: User, payload: TaskCreate) -> TaskDetailOut:
         _check_step_overlap(task, step.start_date, step.due_date)
         task.steps.append(
             TaskStep(
-                title=step.title.strip(),
+                title=_clean_title(step.title, "Этап"),
                 start_date=step.start_date,
                 due_date=step.due_date,
                 is_done=False,
@@ -760,7 +798,7 @@ def create_task(db: Session, user: User, payload: TaskCreate) -> TaskDetailOut:
 
 
 def update_task(db: Session, user: User, task_id: uuid.UUID, payload: TaskUpdate) -> TaskDetailOut:
-    task = _load(db, task_id)
+    task = _load(db, task_id, lock=True)
     _require_view(user, task)
     _require_manage(user, task)
     if task.status in CLOSED_TASK_STATUSES:
@@ -769,11 +807,15 @@ def update_task(db: Session, user: User, task_id: uuid.UUID, payload: TaskUpdate
     previous_assignee = task.assignee
     new_assignee: User | None = None
     if payload.title is not None:
-        task.title = _clean_title(payload.title, "Задача")
-        changes.append("название")
-    if payload.description is not None:
-        task.description = payload.description.strip() or None
-        changes.append("описание")
+        title = _clean_title(payload.title, "Задача")
+        if title != task.title:
+            task.title = title
+            changes.append("название")
+    if "description" in payload.model_fields_set:
+        description = (payload.description or "").strip() or None
+        if description != task.description:
+            task.description = description
+            changes.append("описание")
     if payload.priority is not None:
         _check_priority(payload.priority)
         if payload.priority != task.priority:
@@ -846,7 +888,9 @@ def change_status(
     db: Session, user: User, task_id: uuid.UUID, payload: TaskStatusIn
 ) -> TaskDetailOut:
     """Смена статуса: закрывает только финальный отчёт, а не эта ручка."""
-    task = _load(db, task_id)
+    if payload.action in ("cancel", "reopen"):
+        _lock_dependency_graph(db)
+    task = _load(db, task_id, lock=True)
     _require_view(user, task)
     action = payload.action
     if action not in _STATUS_FLOW:
@@ -869,10 +913,11 @@ def change_status(
     elif action == "reopen":
         task.status = "in_progress"
         task.closed_at = None
-        if task.progress >= 100:
-            task.progress = 90
     else:
         task.status = "in_progress"
+    # Уведомления читают зависимые через populate_existing: без flush они
+    # перечитали бы старый статус мастера и могли отменить его в памяти до commit.
+    db.flush()
     if action == "cancel":
         _notify_dependency_cancelled(db, user, task)
     elif action == "reopen":
@@ -906,7 +951,7 @@ def reschedule_task(
     db: Session, user: User, task_id: uuid.UUID, payload: TaskRescheduleIn
 ) -> TaskDetailOut:
     """Перенести задачу: новые сроки; этапы при желании сдвигаются вместе с ней."""
-    task = _load(db, task_id)
+    task = _load(db, task_id, lock=True)
     _require_view(user, task)
     _require_manage(user, task)
     if task.status in CLOSED_TASK_STATUSES:
@@ -954,7 +999,7 @@ def reschedule_task(
 
 
 def add_step(db: Session, user: User, task_id: uuid.UUID, payload: TaskStepIn) -> TaskDetailOut:
-    task = _load(db, task_id)
+    task = _load(db, task_id, lock=True)
     _require_view(user, task)
     _require_manage(user, task)
     if task.status in CLOSED_TASK_STATUSES:
@@ -1005,7 +1050,7 @@ def update_step(
     payload: TaskStepUpdate,
 ) -> TaskDetailOut:
     """Этап правит постановщик; закрывается этап только отчётом исполнителя."""
-    task = _load(db, task_id)
+    task = _load(db, task_id, lock=True)
     _require_view(user, task)
     _require_manage(user, task)
     if task.status in CLOSED_TASK_STATUSES:
@@ -1032,7 +1077,8 @@ def update_step(
 
 
 def delete_step(db: Session, user: User, task_id: uuid.UUID, step_id: uuid.UUID) -> TaskDetailOut:
-    task = _load(db, task_id)
+    _lock_dependency_graph(db)
+    task = _load(db, task_id, lock=True)
     _require_view(user, task)
     _require_manage(user, task)
     if task.status in CLOSED_TASK_STATUSES:
@@ -1075,25 +1121,19 @@ def add_dependency(
     db: Session, user: User, task_id: uuid.UUID, payload: TaskDependencyIn
 ) -> TaskDetailOut:
     """Поставить зависимость: задача ждёт завершения другой задачи или её этапа."""
-    task = _load(db, task_id)
+    _lock_dependency_graph(db)
+    task = _load(db, task_id, lock=True)
     _require_view(user, task)
     _require_manage(user, task)
     if task.status in CLOSED_TASK_STATUSES:
         raise TaskError("Задача закрыта — сначала верните её в работу", status_code=409)
     if payload.depends_on_task_id == task.id:
         raise TaskError("Задача не может зависеть от себя", status_code=422)
-    prerequisite = _load(db, payload.depends_on_task_id)
+    prerequisite = _load(db, payload.depends_on_task_id, lock=True)
     _require_view(user, prerequisite)
     step: TaskStep | None = None
     if payload.depends_on_step_id is not None:
         step = _find_step(prerequisite, payload.depends_on_step_id)
-    # Блокируем обе задачи: иначе одновременные A→B и B→A проскочат проверку цикла.
-    db.execute(
-        select(Task.id)
-        .where(Task.id.in_([task.id, prerequisite.id]))
-        .order_by(Task.id)
-        .with_for_update()
-    )
     if _depends_on(db, prerequisite.id, task.id):
         raise TaskError(
             "Так получится замкнутый круг зависимостей: выберите другую задачу",
@@ -1139,7 +1179,8 @@ def add_dependency(
 def delete_dependency(
     db: Session, user: User, task_id: uuid.UUID, dependency_id: uuid.UUID
 ) -> TaskDetailOut:
-    task = _load(db, task_id)
+    _lock_dependency_graph(db)
+    task = _load(db, task_id, lock=True)
     _require_view(user, task)
     _require_manage(user, task)
     dependency = next((row for row in task.dependencies if row.id == dependency_id), None)
@@ -1182,6 +1223,11 @@ def add_report(
     закрытия задачи. Обычная загрузка файла в отчёт уже закрытой задачи
     по-прежнему запрещена (см. ``upload_report_file``).
     """
+    # Закрытие задачи или этапа может освободить зависимые задачи; этот путь
+    # сериализован с изменением графа и не даёт гонкам дат/уведомлений.
+    affects_dependencies = payload.kind == "final" or payload.step_id is not None
+    if affects_dependencies:
+        _lock_dependency_graph(db)
     task = _load(db, task_id, lock=True)
     _require_view(user, task)
     if user.id != task.assignee_id:
@@ -1218,7 +1264,6 @@ def add_report(
             names = ", ".join(f"«{row.title}»" for row in open_steps)
             raise TaskError(f"Сначала закройте этапы отчётами: {names}", status_code=409)
         report = TaskReport(author_id=user.id, kind="final", progress=100, text=text)
-        task.progress = 100
         task.status = "done"
         task.closed_at = _now()
     else:
@@ -1234,10 +1279,7 @@ def add_report(
             # Готовность задачи по этапам — доля закрытых, а не процент из отчёта.
             total = len(task.steps) or 1
             closed = sum(1 for row in task.steps if row.is_done)
-            task.progress = round(closed / total * 100)
-            report.progress = task.progress
-        else:
-            task.progress = payload.progress
+            report.progress = round(closed / total * 100)
         if task.status in ("new", "postponed"):
             task.status = "in_progress"
 
@@ -1262,7 +1304,8 @@ def add_report(
             db.flush()
         except IntegrityError as exc:
             raise TaskError("Этап уже закрыт отчётом", status_code=409) from exc
-        _unfreeze_dependents(db, user, task)
+        if affects_dependencies:
+            _unfreeze_dependents(db, user, task)
 
         creator = task.created_by
         if payload.kind == "final":
@@ -1279,10 +1322,10 @@ def add_report(
             if step is not None:
                 summary = (
                     f"Этап «{step.title}» задачи «{task.title}» закрыт — "
-                    f"промежуточный отчёт, готовность {payload.progress} %"
+                    f"промежуточный отчёт, готовность {report.progress} %"
                 )
             else:
-                summary = f"Отчёт по задаче «{task.title}»: готовность {payload.progress} %"
+                summary = f"Отчёт по задаче «{task.title}»: готовность {report.progress} %"
             _record(
                 db,
                 user,
@@ -1290,7 +1333,7 @@ def add_report(
                 task,
                 summary,
                 audience=_audience(creator),
-                payload={"progress": payload.progress, "step_id": str(step.id) if step else None},
+                payload={"progress": report.progress, "step_id": str(step.id) if step else None},
             )
         db.commit()
     except Exception:
@@ -1367,7 +1410,7 @@ def upload_report_file(
     if files_count >= FILES_PER_REPORT:
         raise TaskError(f"К отчёту можно приложить не больше {FILES_PER_REPORT} файлов")
     name, extension, content, content_type = _validated_report_upload(upload)
-    stored_name, _path = _write_report_file(task.id, extension, content)
+    stored_name, path = _write_report_file(task.id, extension, content)
     record = TaskReportFile(
         task_id=task.id,
         original_name=name[:255],
@@ -1377,8 +1420,13 @@ def upload_report_file(
         uploaded_by_id=user.id,
     )
     report.files.append(record)
-    db.flush()
-    db.commit()
+    try:
+        db.flush()
+        db.commit()
+    except Exception:
+        db.rollback()
+        path.unlink(missing_ok=True)
+        raise
     db.refresh(record)
     return TaskReportFileOut(
         id=record.id,
@@ -1391,13 +1439,17 @@ def upload_report_file(
 
 
 def report_file_path(
-    db: Session, user: User, task_id: uuid.UUID, file_id: uuid.UUID
+    db: Session,
+    user: User,
+    task_id: uuid.UUID,
+    report_id: uuid.UUID,
+    file_id: uuid.UUID,
 ) -> tuple[Path, str, str]:
     """Путь к файлу и имя для скачивания; права проверяются по задаче."""
     task = _load(db, task_id)
     _require_view(user, task)
     file = db.get(TaskReportFile, file_id)
-    if file is None or file.task_id != task.id:
+    if file is None or file.task_id != task.id or file.report_id != report_id:
         raise TaskError("Файл не найден", status_code=404)
     path = ATTACHMENTS_DIR / str(task.id) / file.stored_name
     if not path.is_file():
@@ -1405,11 +1457,17 @@ def report_file_path(
     return path, file.original_name, file.content_type
 
 
-def delete_report_file(db: Session, user: User, task_id: uuid.UUID, file_id: uuid.UUID) -> None:
-    task = _load(db, task_id)
+def delete_report_file(
+    db: Session,
+    user: User,
+    task_id: uuid.UUID,
+    report_id: uuid.UUID,
+    file_id: uuid.UUID,
+) -> None:
+    task = _load(db, task_id, lock=True)
     _require_view(user, task)
     file = db.get(TaskReportFile, file_id)
-    if file is None or file.task_id != task.id:
+    if file is None or file.task_id != task.id or file.report_id != report_id:
         raise TaskError("Файл не найден", status_code=404)
     report = db.get(TaskReport, file.report_id)
     allowed = (
@@ -1428,6 +1486,7 @@ def delete_report_file(db: Session, user: User, task_id: uuid.UUID, file_id: uui
 
 def delete_task(db: Session, user: User, task_id: uuid.UUID) -> None:
     """Удалить задачу можно, только пока по ней нет отчётов."""
+    _lock_dependency_graph(db)
     locked = db.execute(
         select(Task.id).where(Task.id == task_id).with_for_update()
     ).scalar_one_or_none()

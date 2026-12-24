@@ -19,10 +19,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "backend"))
 
-import app.models  # noqa: E402,F401 — регистрирует таблицы в Base.metadata
 from sqlalchemy import delete, func, select  # noqa: E402
 from sqlalchemy.orm import Session  # noqa: E402
 
+import app.models  # noqa: E402,F401 — регистрирует таблицы в Base.metadata
 from app.db import Base, SessionLocal, engine  # noqa: E402
 from app.models.auth import User  # noqa: E402
 from app.models.tasks import Task, TaskReport, TaskReportFile, TaskStep  # noqa: E402
@@ -78,11 +78,11 @@ def main() -> None:
 
         tasks: list[Task] = []
 
-        # 1. Красная, в работе: первый этап уже закрыт отчётом, второй идёт.
+        # 1. Высокий приоритет, в работе: первый этап уже закрыт отчётом, второй идёт.
         price = Task(
             title="Согласовать матрицу цен на ноябрь",
             description="Свести цены по 12 клиентам и отправить коммерческому директору.",
-            priority="red",
+            priority="high",
             status="in_progress",
             progress=40,
             start_date=today - timedelta(days=6),
@@ -119,11 +119,11 @@ def main() -> None:
         )
         tasks.append(price)
 
-        # 2. Жёлтая, в работе у ассистента: этап просрочен, отчёта ещё нет.
+        # 2. Обычный приоритет, в работе у ассистента: этап просрочен, отчёта ещё нет.
         catalog = Task(
             title="Обновить карточки клиентов в справочнике",
             description="Проверить ИНН, контакты и менеджера у активных покупателей.",
-            priority="yellow",
+            priority="normal",
             status="in_progress",
             progress=25,
             start_date=today - timedelta(days=12),
@@ -153,12 +153,12 @@ def main() -> None:
         )
         tasks.append(catalog)
 
-        # 3. Зелёная, отложена менеджером.
+        # 3. Обычный приоритет, отложена менеджером.
         tasks.append(
             Task(
                 title="Подготовить план продаж на декабрь",
                 description="Черновик плана по клиентам с учётом новых договоров.",
-                priority="green",
+                priority="normal",
                 status="postponed",
                 progress=0,
                 start_date=today + timedelta(days=3),
@@ -170,12 +170,12 @@ def main() -> None:
             )
         )
 
-        # 4. Просроченная красная — от исполнительного директора коммерческому.
+        # 4. Просроченная с высоким приоритетом — от исполнительного директора коммерческому.
         tasks.append(
             Task(
                 title="Закрыть итоги октября",
                 description="Свести план/факт и зафиксировать причины отклонений.",
-                priority="red",
+                priority="high",
                 status="in_progress",
                 progress=0,
                 start_date=today - timedelta(days=20),
@@ -191,7 +191,7 @@ def main() -> None:
         handbook = Task(
             title="Обновить регламент отдела продаж",
             description="Добавить раздел о работе с новыми клиентами и сроках ответа.",
-            priority="yellow",
+            priority="normal",
             status="done",
             progress=100,
             start_date=today - timedelta(days=14),

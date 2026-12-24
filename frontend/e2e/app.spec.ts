@@ -2008,7 +2008,7 @@ test('таск-трекер: коммерческий ставит задачу,
         id: 'task-1',
         title: String(body.title),
         description: (body.description as string | null) ?? null,
-        priority: (body.priority as string) ?? 'yellow',
+        priority: (body.priority as string) ?? 'normal',
         priority_title: 'Обычный',
         status: 'in_progress',
         status_title: 'В работе',
@@ -2085,6 +2085,34 @@ test('таск-трекер: коммерческий ставит задачу,
           : final
             ? 'Задача выполнена — финальный отчёт'
             : 'Отчёт по задаче',
+        created_at: '2026-11-01T10:00:00Z',
+      })
+      return route.fulfill({ json: detail() })
+    }
+    if (path.endsWith('/reports/with-files') && method === 'POST') {
+      const report: TaskReportMock = {
+        id: `report-${reports.length + 1}`,
+        kind: 'final',
+        kind_title: 'Финальный',
+        step_id: null,
+        step_title: null,
+        progress: 100,
+        text: 'Матрица согласована',
+        author_id: 'sm-1',
+        author_name: 'Иван Петров',
+        created_at: '2026-11-01T10:00:00Z',
+        files: [{ id: 'file-1', original_name: 'смета.pdf', size_bytes: 2048 }],
+      }
+      reports.push(report)
+      task = {
+        ...(task ?? {}),
+        progress: 100,
+        status: 'done',
+        status_title: 'Выполнена',
+        closed_at: '2026-11-01T10:00:00Z',
+      }
+      messages.push({
+        summary: 'Задача выполнена — финальный отчёт',
         created_at: '2026-11-01T10:00:00Z',
       })
       return route.fulfill({ json: detail() })
@@ -2169,7 +2197,7 @@ test('таск-трекер: коммерческий ставит задачу,
   // 5. Финальный отчёт с файлом закрывает задачу.
   await page.getByLabel('Вид отчёта').selectOption('final')
   await page.getByLabel('Что сделано').fill('Матрица согласована')
-  await page.locator('input[type="file"]').setInputFiles({
+  await page.locator('.task-report-form input[type="file"]').setInputFiles({
     name: 'смета.pdf',
     mimeType: 'application/pdf',
     buffer: Buffer.from('%PDF-1.4 test'),

@@ -33,13 +33,13 @@ from app.db import Base
 if TYPE_CHECKING:
     from app.models.auth import User
 
-# Приоритет: зелёный — можно сдвинуть, жёлтый — обычный, красный — срочно.
-TASK_PRIORITIES = ("green", "yellow", "red")
+# Приоритет — только срочность. Цвет на экране: обычный — жёлтый, высокий — красный;
+# зелёным показывается отдельный признак status == "done".
+TASK_PRIORITIES = ("normal", "high")
 
 TASK_PRIORITY_TITLES = {
-    "green": "Низкий",
-    "yellow": "Обычный",
-    "red": "Высокий",
+    "normal": "Обычный",
+    "high": "Высокий",
 }
 
 # Статусы: новая → в работе → выполнена; отложена и отменена — боковые.
@@ -75,7 +75,7 @@ class Task(Base):
     __tablename__ = "tasks"
     __table_args__ = (
         CheckConstraint("progress >= 0 AND progress <= 100", name="task_progress_range"),
-        CheckConstraint("priority IN ('green', 'yellow', 'red')", name="task_priority"),
+        CheckConstraint("priority IN ('normal', 'high')", name="task_priority"),
         CheckConstraint(
             "status IN ('new', 'in_progress', 'postponed', 'done', 'cancelled')",
             name="task_status",
@@ -85,8 +85,10 @@ class Task(Base):
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
     title: Mapped[str] = mapped_column(String(255), nullable=False)
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
-    priority: Mapped[str] = mapped_column(String(16), nullable=False, default="yellow")
+    priority: Mapped[str] = mapped_column(String(16), nullable=False, default="normal")
     status: Mapped[str] = mapped_column(String(16), nullable=False, default="new", index=True)
+    # Устаревшая колонка прежней версии. Готовность всегда выводится из этапов
+    # и отчётов в task_service._progress; поле не читается для решений и ответов.
     progress: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     start_date: Mapped[date] = mapped_column(Date, nullable=False)
     due_date: Mapped[date] = mapped_column(Date, nullable=False, index=True)

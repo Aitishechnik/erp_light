@@ -1,5 +1,6 @@
 """Таск-трекер коммерческого отдела: права, этапы, отчёты, файлы и сообщения."""
 
+import uuid
 from collections.abc import Callable
 from datetime import date, timedelta
 from pathlib import Path
@@ -11,6 +12,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.models.access import RolePermission
 from app.models.audit import AuditEvent
 from app.services import task_service
 
@@ -53,7 +55,7 @@ def new_task(
     payload: dict[str, Any] = {
         "title": "Согласовать цены с клиентом",
         "description": "Свести цены и отправить клиенту",
-        "priority": "yellow",
+        "priority": "normal",
         "start_date": day(-2),
         "due_date": day(5),
         "assignee_id": assignee_id(client, assignee),
@@ -275,7 +277,7 @@ def test_interim_report_visible_to_creator(client: TestClient, login: Link) -> N
 def test_priority_change_notifies_assignee(client: TestClient, login: Link) -> None:
     task = new_task(client, login)
     login("commercial")
-    changed = client.patch(f"/api/v1/tasks/{task['id']}", json={"priority": "red"})
+    changed = client.patch(f"/api/v1/tasks/{task['id']}", json={"priority": "high"})
     assert changed.status_code == 200, changed.text
     login("sales")
     rows = client.get("/api/v1/messages").json()["rows"]
@@ -285,9 +287,9 @@ def test_priority_change_notifies_assignee(client: TestClient, login: Link) -> N
 def test_only_creator_or_exec_changes_task(client: TestClient, login: Link) -> None:
     task = new_task(client, login)
     login("sales")
-    assert client.patch(f"/api/v1/tasks/{task['id']}", json={"priority": "red"}).status_code == 403
+    assert client.patch(f"/api/v1/tasks/{task['id']}", json={"priority": "high"}).status_code == 403
     login("executive")
-    assert client.patch(f"/api/v1/tasks/{task['id']}", json={"priority": "red"}).status_code == 200
+    assert client.patch(f"/api/v1/tasks/{task['id']}", json={"priority": "high"}).status_code == 200
 
 
 def test_closed_task_reopened_by_creator(client: TestClient, login: Link) -> None:
@@ -823,6 +825,16 @@ def test_empty_titles_rejected(client: TestClient, login: Link) -> None:
     }
     assert client.post("/api/v1/tasks", json=payload).status_code == 422
 
+    nested = client.post(
+        "/api/v1/tasks",
+        json={
+            **payload,
+            "title": "Задача с пустым этапом",
+            "steps": [{"title": "   ", "start_date": day(0), "due_date": day(1)}],
+        },
+    )
+    assert nested.status_code == 422
+
     task = new_task(client, login)
     login("commercial")
     step = client.post(
@@ -1004,6 +1016,7 @@ def test_cancelling_master_notifies_dependent(client: TestClient, login: Link) -
     login("commercial")
     cancelled = client.post(f"/api/v1/tasks/{master['id']}/status", json={"action": "cancel"})
     assert cancelled.status_code == 200, cancelled.text
+    assert cancelled.json()["status"] == "cancelled"
     assert _row(client, login, dependent["id"])["is_blocked"] is True
 
     login("sales2")
@@ -1046,8 +1059,8 @@ def test_final_report_requires_closed_steps(client: TestClient, login: Link) -> 
     assert final.json()["status"] == "done"
 
 
-def test_reopened_task_shows_ninety_percent(client: TestClient, login: Link) -> None:
-    """После возврата в работу шкала показывает 90 %, а не 100 %."""
+def test_reopened_task_keeps_its_derived_progress(client: TestClient, login: Link) -> None:
+    """Возврат в работу не подменяет расчёт готовности числом 90."""
     task = new_task(client, login)
     login("sales")
     client.post(
@@ -1057,7 +1070,7 @@ def test_reopened_task_shows_ninety_percent(client: TestClient, login: Link) -> 
     login("commercial")
     reopened = client.post(f"/api/v1/tasks/{task['id']}/status", json={"action": "reopen"})
     assert reopened.status_code == 200, reopened.text
-    assert reopened.json()["progress"] == 90
+    assert reopened.json()["progress"] == 100
 
 
 def test_description_change_is_silent(client: TestClient, login: Link) -> None:
@@ -1230,3 +1243,265 @@ def test_report_with_files_endpoint_is_covered_by_upload_limit() -> None:
         "/api/v1/tasks/00000000-0000-0000-0000-000000000000/reports/with-files"
     )
     assert UPLOAD_PATHS.match("/api/v1/tasks/00000000-0000-0000-0000-000000000000/reports/r1/files")
+
+
+def test_task_priorities_are_semantic(client: TestClient, login: Link) -> None:
+    """В API только обычный и высокий приоритеты; старые цвета отклоняются."""
+    login("commercial")
+    payload = {
+        "title": "Проверить приоритет",
+        "start_date": day(0),
+        "due_date": day(2),
+        "assignee_id": assignee_id(client, SALES),
+    }
+    for old in ("green", "yellow", "red"):
+        assert client.post("/api/v1/tasks", json={**payload, "priority": old}).status_code == 422
+
+    normal = client.post("/api/v1/tasks", json={**payload, "priority": "normal"})
+    high = client.post("/api/v1/tasks", json={**payload, "priority": "high"})
+    assert normal.status_code == high.status_code == 201
+    assert normal.json()["priority_title"] == "Обычный"
+    assert high.json()["priority_title"] == "Высокий"
+    hidden = client.get("/api/v1/tasks", params={"priority": "green"})
+    assert hidden.status_code == 422
+
+
+def test_reopened_staged_task_is_not_marked_done(client: TestClient, login: Link) -> None:
+    task = new_task(
+        client,
+        login,
+        start_date=day(0),
+        due_date=day(5),
+        steps=[{"title": "Этап", "start_date": day(0), "due_date": day(5)}],
+    )
+    login("sales")
+    step_report = client.post(
+        f"/api/v1/tasks/{task['id']}/reports",
+        json={
+            "kind": "interim",
+            "text": "Этап закрыт",
+            "step_id": task["steps"][0]["id"],
+        },
+    )
+    assert step_report.status_code == 200, step_report.text
+    final = client.post(
+        f"/api/v1/tasks/{task['id']}/reports",
+        json={"kind": "final", "text": "Задача закрыта", "progress": 100},
+    )
+    assert final.status_code == 200, final.text
+    login("commercial")
+    reopened = client.post(f"/api/v1/tasks/{task['id']}/status", json={"action": "reopen"})
+    assert reopened.status_code == 200, reopened.text
+    assert reopened.json()["status"] == "in_progress"
+    assert reopened.json()["progress"] == 100
+
+    login("sales")
+    again = client.post(
+        f"/api/v1/tasks/{task['id']}/reports",
+        json={"kind": "final", "text": "Задача закрыта повторно", "progress": 100},
+    )
+    assert again.status_code == 200, again.text
+    assert again.json()["status"] == "done"
+
+
+def test_step_report_message_uses_computed_progress(
+    client: TestClient, login: Link, db_session: Session
+) -> None:
+    task = new_task(
+        client,
+        login,
+        start_date=day(0),
+        due_date=day(5),
+        steps=[{"title": "Этап", "start_date": day(0), "due_date": day(5)}],
+    )
+    login("sales")
+    response = client.post(
+        f"/api/v1/tasks/{task['id']}/reports",
+        json={
+            "kind": "interim",
+            "text": "Этап закрыт",
+            "progress": 0,
+            "step_id": task["steps"][0]["id"],
+        },
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["progress"] == 100
+    event = (
+        db_session.execute(
+            select(AuditEvent)
+            .where(
+                AuditEvent.entity_id == uuid.UUID(task["id"]),
+                AuditEvent.action == "task.report_added",
+            )
+            .order_by(AuditEvent.created_at)
+        )
+        .scalars()
+        .one()
+    )
+    assert "готовность 100 %" in event.summary
+    assert event.payload is not None
+    assert event.payload["progress"] == 100
+
+
+def test_unblocking_without_date_shift_notifies_assignee(client: TestClient, login: Link) -> None:
+    master = new_task(
+        client,
+        login,
+        title="Мастер",
+        assignee=SALES,
+        start_date=day(0),
+        due_date=day(5),
+    )
+    dependent = new_task(
+        client,
+        login,
+        title="Зависимая",
+        assignee=SALES2,
+        start_date=day(0),
+        due_date=day(5),
+    )
+    _link(client, login, dependent["id"], master["id"])
+    shown = _row(client, login, dependent["id"])
+    assert shown["is_blocked"] is True
+    assert shown["dynamic_start"] is False
+
+    login("sales")
+    completed = client.post(
+        f"/api/v1/tasks/{master['id']}/reports",
+        json={"kind": "final", "text": "Мастер готов", "progress": 100},
+    )
+    assert completed.status_code == 200, completed.text
+    login("sales2")
+    rows = client.get("/api/v1/messages").json()["rows"]
+    assert any(
+        row["entity_id"] == dependent["id"] and "разблокирована" in row["summary"] for row in rows
+    )
+
+
+def test_configured_create_right_gets_assignees(
+    client: TestClient, login, db_session: Session
+) -> None:
+    """Конструктор прав выдал менеджеру create — назначение должно работать."""
+    db_session.add(
+        RolePermission(role="sales_manager", block="tasks", actions=["view", "create"], scope="all")
+    )
+    db_session.commit()
+    login("sales")
+    candidates = client.get("/api/v1/tasks/assignees")
+    assert candidates.status_code == 200, candidates.text
+    assignee = next(row for row in candidates.json() if row["full_name"] == SALES2)
+    created = client.post(
+        "/api/v1/tasks",
+        json={
+            "title": "Задача от менеджера с правом создания",
+            "priority": "normal",
+            "start_date": day(0),
+            "due_date": day(3),
+            "assignee_id": assignee["id"],
+        },
+    )
+    assert created.status_code == 201, created.text
+
+
+def test_manage_without_create_can_list_assignees(
+    client: TestClient, login, db_session: Session
+) -> None:
+    db_session.add(
+        RolePermission(role="sales_manager", block="tasks", actions=["view", "manage"], scope="all")
+    )
+    db_session.commit()
+    login("sales")
+    assert client.get("/api/v1/tasks/assignees").status_code == 200
+    denied = client.post(
+        "/api/v1/tasks",
+        json={
+            "title": "Нельзя создавать",
+            "start_date": day(0),
+            "due_date": day(3),
+            "assignee_id": assignee_id(client, SALES2),
+        },
+    )
+    assert denied.status_code == 403
+
+
+def test_update_can_clear_description(client: TestClient, login: Link) -> None:
+    task = new_task(client, login)
+    login("commercial")
+    cleared = client.patch(f"/api/v1/tasks/{task['id']}", json={"description": None})
+    assert cleared.status_code == 200, cleared.text
+    assert cleared.json()["description"] is None
+
+
+def test_report_file_routes_reject_another_report(
+    client: TestClient, login: Link, attachments: Path
+) -> None:
+    task = new_task(client, login)
+    login("sales")
+    report = client.post(
+        f"/api/v1/tasks/{task['id']}/reports",
+        json={"kind": "interim", "text": "Отчёт с файлом", "progress": 50},
+    ).json()["reports"][-1]
+    uploaded = client.post(
+        f"/api/v1/tasks/{task['id']}/reports/{report['id']}/files",
+        files={"file": ("отчёт.pdf", b"%PDF-1.4 file", "application/pdf")},
+    )
+    assert uploaded.status_code == 200, uploaded.text
+    file_id = uploaded.json()["id"]
+    wrong_report = "00000000-0000-0000-0000-000000000000"
+    assert (
+        client.get(f"/api/v1/tasks/{task['id']}/reports/{wrong_report}/files/{file_id}").status_code
+        == 404
+    )
+    assert (
+        client.delete(
+            f"/api/v1/tasks/{task['id']}/reports/{wrong_report}/files/{file_id}"
+        ).status_code
+        == 404
+    )
+
+
+def test_repeated_final_report_does_not_move_released_dependent(
+    client: TestClient, login: Link, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Повторное закрытие после возврата не сдвигает уже разблокированную задачу."""
+    monkeypatch.setattr(task_service, "_today", _at(0))
+    master = new_task(
+        client,
+        login,
+        title="Мастер",
+        assignee=SALES,
+        start_date=day(0),
+        due_date=day(5),
+    )
+    dependent = new_task(
+        client,
+        login,
+        title="Зависимая",
+        assignee=SALES2,
+        start_date=day(2),
+        due_date=day(4),
+    )
+    _link(client, login, dependent["id"], master["id"])
+
+    login("sales")
+    first = client.post(
+        f"/api/v1/tasks/{master['id']}/reports",
+        json={"kind": "final", "text": "Мастер закрыт впервые", "progress": 100},
+    )
+    assert first.status_code == 200, first.text
+    shown = _row(client, login, dependent["id"])
+    assert (shown["start_date"], shown["due_date"]) == (day(0), day(2))
+
+    login("commercial")
+    reopened = client.post(f"/api/v1/tasks/{master['id']}/status", json={"action": "reopen"})
+    assert reopened.status_code == 200, reopened.text
+    assert reopened.json()["status"] == "in_progress"
+    monkeypatch.setattr(task_service, "_today", _at(2))
+    login("sales")
+    second = client.post(
+        f"/api/v1/tasks/{master['id']}/reports",
+        json={"kind": "final", "text": "Мастер закрыт повторно", "progress": 100},
+    )
+    assert second.status_code == 200, second.text
+    shown = _row(client, login, dependent["id"])
+    assert (shown["start_date"], shown["due_date"]) == (day(0), day(2))

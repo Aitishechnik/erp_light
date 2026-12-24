@@ -49,7 +49,7 @@ def list_tasks(
     db: DbSession,
     mine: bool = Query(default=False, description="Только задачи, где я участник"),
     status_filter: str | None = Query(default=None, alias="status"),
-    priority: str | None = Query(default=None, description="green | yellow | red"),
+    priority: str | None = Query(default=None, description="normal | high"),
     overdue: bool = Query(default=False, description="Только просроченные"),
     assignee_id: Annotated[uuid.UUID | None, Query()] = None,
     date_from: Annotated[date | None, Query(description="Окончание не раньше даты")] = None,
@@ -255,7 +255,7 @@ def download_report_file(
     db: DbSession,
 ) -> FileResponse:
     try:
-        path, name, content_type = service.report_file_path(db, user, task_id, file_id)
+        path, name, content_type = service.report_file_path(db, user, task_id, report_id, file_id)
     except TaskError as exc:
         raise _fail(exc) from exc
     return FileResponse(path, filename=name, media_type=content_type or "application/octet-stream")
@@ -273,7 +273,7 @@ def delete_report_file(
     db: DbSession,
 ) -> Response:
     try:
-        service.delete_report_file(db, user, task_id, file_id)
+        service.delete_report_file(db, user, task_id, report_id, file_id)
     except TaskError as exc:
         raise _fail(exc) from exc
     return Response(status_code=status.HTTP_204_NO_CONTENT)

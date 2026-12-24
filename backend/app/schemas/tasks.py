@@ -23,7 +23,7 @@ class TaskStepUpdate(BaseModel):
 class TaskCreate(BaseModel):
     title: str = Field(min_length=1, max_length=255, description="Что нужно сделать")
     description: str | None = Field(default=None, max_length=4000)
-    priority: str = Field(default="yellow", description="green | yellow | red")
+    priority: str = Field(default="normal", description="normal | high")
     start_date: date
     due_date: date
     assignee_id: uuid.UUID | None = Field(

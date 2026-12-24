@@ -1937,7 +1937,7 @@ export function errorMessage(err: unknown): string {
 
 // --- Таск-трекер ---------------------------------------------------------
 
-export type TaskPriority = 'green' | 'yellow' | 'red'
+export type TaskPriority = 'normal' | 'high'
 
 export type TaskStatus = 'new' | 'in_progress' | 'postponed' | 'done' | 'cancelled'
 

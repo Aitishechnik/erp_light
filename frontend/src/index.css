@@ -4222,19 +4222,18 @@ button.primary:disabled,
   flex: none;
 }
 
-.priority-dot.green,
-.priority-chip.green {
-  background: #22c55e;
-}
-
-.priority-dot.yellow,
-.priority-chip.yellow {
+.priority-dot.normal,
+.priority-chip.normal {
   background: #eab308;
 }
 
-.priority-dot.red,
-.priority-chip.red {
+.priority-dot.high,
+.priority-chip.high {
   background: #ef4444;
+}
+
+.priority-dot.done {
+  background: #22c55e;
 }
 
 .gantt-title {
@@ -4310,16 +4309,28 @@ button.primary:disabled,
   align-items: center;
 }
 
-.priority-green .gantt-bar {
-  background: #86efac;
-}
-
-.priority-yellow .gantt-bar {
+.priority-normal .gantt-bar {
   background: #fcd34d;
 }
 
-.priority-red .gantt-bar {
+.priority-high .gantt-bar {
   background: #fca5a5;
+}
+
+.gantt-row.status-done .gantt-bar {
+  background: #86efac;
+}
+
+.gantt-row.status-done .priority-dot {
+  background: #22c55e;
+}
+
+.gantt-row.status-done .gantt-progress {
+  display: none;
+}
+
+.gantt-row.status-cancelled .gantt-bar {
+  background: #cbd5e1;
 }
 
 .gantt-bar.overdue {
@@ -4341,6 +4352,16 @@ button.primary:disabled,
   padding: 0 0.4rem;
   white-space: nowrap;
   color: var(--text);
+}
+
+.gantt-done {
+  flex: none;
+  font-size: 0.72rem;
+  color: #166534;
+  background: #dcfce7;
+  border-radius: 0.35rem;
+  padding: 0.05rem 0.35rem;
+  white-space: nowrap;
 }
 
 .gantt-bar-step {
@@ -4422,15 +4443,12 @@ button.primary:disabled,
   cursor: pointer;
 }
 
-.priority-chip.green {
-  background: #22c55e;
-}
-
-.priority-chip.yellow {
+.priority-chip.normal {
   background: #eab308;
+  color: #1f2937;
 }
 
-.priority-chip.red {
+.priority-chip.high {
   background: #ef4444;
 }
 
@@ -4583,6 +4601,22 @@ button.primary:disabled,
   gap: 0.35rem;
   align-items: center;
   font-size: 0.85rem;
+}
+
+.task-file-form {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: center;
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+
+.task-file-form label {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  align-items: center;
 }
 
 .task-move-form {
@@ -5034,9 +5068,14 @@ textarea:focus-visible {
   background: linear-gradient(180deg, var(--kpi-tint), var(--surface));
 }
 
-[data-theme="dark"] .priority-yellow .gantt-bar,
-[data-theme="dark"] .priority-red .gantt-bar {
+[data-theme="dark"] .priority-normal .gantt-bar,
+[data-theme="dark"] .priority-high .gantt-bar {
   color: #1b1b28;
+}
+
+[data-theme="dark"] .gantt-done {
+  background: var(--tint-good-bg);
+  color: var(--tint-good-fg);
 }
 
 [data-theme="dark"] .gantt-today {

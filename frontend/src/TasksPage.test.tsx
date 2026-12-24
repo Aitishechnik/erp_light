@@ -19,7 +19,7 @@ const TASK: Task = {
   id: 't1',
   title: 'Согласовать цены с клиентом',
   description: 'Свести матрицу цен и отправить клиенту',
-  priority: 'red',
+  priority: 'high',
   priority_title: 'Высокий',
   status: 'in_progress',
   status_title: 'В работе',
@@ -469,10 +469,13 @@ describe('TasksPage — отчёт с файлами', () => {
           return json(current)
         }
         if (url.includes('/api/v1/tasks/t1/reports') && method === 'POST') {
-          return new Response(JSON.stringify({ detail: 'старый последовательный upload недопустим' }), {
-            status: 409,
-            headers: { 'Content-Type': 'application/json' },
-          })
+          return new Response(
+            JSON.stringify({ detail: 'старый последовательный upload недопустим' }),
+            {
+              status: 409,
+              headers: { 'Content-Type': 'application/json' },
+            },
+          )
         }
         if (url.endsWith('/api/v1/tasks/t1') && method === 'GET') return json(current)
         if (url.includes('/api/v1/tasks') && method === 'GET') return json([TASK])
@@ -497,5 +500,170 @@ describe('TasksPage — отчёт с файлами', () => {
     expect(posts[0]?.text).toBe('Итог с вложением')
     expect(posts[0]?.progress).toBe('100')
     expect(posts[0]?.files).toEqual(['смета.pdf'])
+  })
+})
+
+describe('TasksPage — приоритеты и выполнение', () => {
+  it('зелёным показывает выполненную задачу, а 100% у незакрытой — нет', async () => {
+    const done: Task = {
+      ...TASK,
+      id: 't-done',
+      title: 'Закрытая задача',
+      priority: 'high',
+      status: 'done',
+      status_title: 'Выполнена',
+      progress: 100,
+      reports_count: 1,
+    }
+    const almost: Task = {
+      ...TASK,
+      id: 't-almost',
+      title: 'Этапы закрыты',
+      status: 'in_progress',
+      status_title: 'В работе',
+      progress: 100,
+    }
+    mockApi({ '/api/v1/tasks': { body: [done, almost] } })
+    render(<TasksPage user={MANAGER} focus={[]} />)
+
+    const doneRow = (await screen.findByRole('button', { name: 'Закрытая задача' })).closest(
+      '.gantt-row',
+    )
+    const almostRow = screen.getByRole('button', { name: 'Этапы закрыты' }).closest('.gantt-row')
+    expect(doneRow).toHaveClass('status-done', 'priority-high')
+    expect(almostRow).toHaveClass('status-in_progress')
+    expect(almostRow).not.toHaveClass('status-done')
+    expect(within(doneRow as HTMLElement).getByText('выполнена')).toHaveClass('gantt-done')
+    expect(within(doneRow as HTMLElement).getByText('Выполнена')).toBeInTheDocument()
+    expect(within(almostRow as HTMLElement).getByText('100%')).toBeInTheDocument()
+    expect(screen.queryByText('низкий приоритет')).not.toBeInTheDocument()
+    expect(screen.queryByRole('option', { name: 'Низкий' })).not.toBeInTheDocument()
+  })
+})
+
+describe('TasksPage — редактирование задачи', () => {
+  it('меняет название, описание, приоритет и исполнителя', async () => {
+    const user = userEvent.setup()
+    let current: TaskDetail = { ...DETAIL }
+    let patched: Record<string, unknown> | null = null
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === 'string' ? input : input.toString()
+        const method = (init?.method ?? 'GET').toUpperCase()
+        const json = (body: unknown) =>
+          new Response(JSON.stringify(body), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          })
+        if (url.endsWith('/api/v1/tasks/assignees') && method === 'GET') {
+          return json([
+            { id: 'sm-1', full_name: 'Иван Петров', role_title: 'Менеджер по продажам' },
+            { id: 'sm-2', full_name: 'Пётр Смирнов', role_title: 'Менеджер по продажам' },
+          ])
+        }
+        if (url.endsWith('/api/v1/tasks/t1') && method === 'PATCH') {
+          patched = JSON.parse(String(init?.body)) as Record<string, unknown>
+          current = {
+            ...current,
+            title: String(patched.title),
+            description: patched.description ? String(patched.description) : null,
+            priority: 'normal',
+            priority_title: 'Обычный',
+            assignee_id: 'sm-2',
+            assignee_name: 'Пётр Смирнов',
+          }
+          return json(current)
+        }
+        if (url.endsWith('/api/v1/tasks/t1') && method === 'GET') return json(current)
+        if (url.includes('/api/v1/tasks') && method === 'GET') return json([TASK])
+        return new Response(JSON.stringify({ detail: 'нет мока' }), { status: 404 })
+      }),
+    )
+    render(<TasksPage user={MANAGER} focus={['t1']} />)
+
+    await user.click(await screen.findByRole('button', { name: 'Редактировать' }))
+    const form = screen
+      .getByRole('heading', { name: 'Редактировать задачу' })
+      .closest('form') as HTMLElement
+    const title = within(form).getByLabelText('Название')
+    await user.clear(title)
+    await user.type(title, 'Новое название задачи')
+    await user.clear(within(form).getByLabelText('Описание'))
+    await user.click(within(form).getByRole('button', { name: 'Обычный' }))
+    await within(form).findByRole('option', { name: /Пётр Смирнов/ })
+    await user.selectOptions(within(form).getByLabelText('Исполнитель'), 'sm-2')
+    await user.click(within(form).getByRole('button', { name: 'Сохранить изменения' }))
+
+    expect(
+      await screen.findByRole('heading', { level: 1, name: 'Новое название задачи' }),
+    ).toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: 'Редактировать задачу' })).not.toBeInTheDocument()
+    expect(screen.getByText('Обычный')).toBeInTheDocument()
+    expect(screen.getByText(/Исполнитель: Пётр Смирнов/)).toBeInTheDocument()
+    expect(patched).toEqual({
+      title: 'Новое название задачи',
+      description: '',
+      priority: 'normal',
+      assignee_id: 'sm-2',
+    })
+  })
+})
+
+describe('TasksPage — файлы существующего отчёта', () => {
+  it('позволяет прикрепить файл к уже отправленному промежуточному отчёту', async () => {
+    const user = userEvent.setup()
+    let current: TaskDetail = {
+      ...DETAIL,
+      reports: DETAIL.reports.map((report) => ({ ...report, files: [] })),
+    }
+    const uploads: string[] = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === 'string' ? input : input.toString()
+        const method = (init?.method ?? 'GET').toUpperCase()
+        const json = (body: unknown) =>
+          new Response(JSON.stringify(body), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          })
+        if (url.endsWith('/api/v1/tasks/t1/reports/r1/files') && method === 'POST') {
+          const form = init?.body as FormData
+          const file = form.get('file') as File
+          uploads.push(`${url}|${file.name}`)
+          const uploaded = {
+            id: 'f-extra',
+            original_name: file.name,
+            size_bytes: file.size,
+            content_type: file.type,
+            uploaded_by_name: MANAGER.full_name,
+            created_at: '2026-11-01T12:00:00Z',
+          }
+          current = {
+            ...current,
+            files_count: 1,
+            reports: current.reports.map((report) =>
+              report.id === 'r1' ? { ...report, files: [...report.files, uploaded] } : report,
+            ),
+          }
+          return json(uploaded)
+        }
+        if (url.endsWith('/api/v1/tasks/t1') && method === 'GET') return json(current)
+        if (url.includes('/api/v1/tasks') && method === 'GET') return json([TASK])
+        return new Response(JSON.stringify({ detail: 'нет мока' }), { status: 404 })
+      }),
+    )
+    render(<TasksPage user={MANAGER} focus={['t1']} />)
+
+    const report = (await screen.findByText('Собрал половину данных')).closest(
+      '.task-report',
+    ) as HTMLElement
+    const file = new File(['%PDF-1.4 extra'], 'уточнение.pdf', { type: 'application/pdf' })
+    await user.upload(within(report).getByLabelText('Добавить файл к отчёту'), file)
+    await user.click(within(report).getByRole('button', { name: 'Прикрепить файл' }))
+
+    expect(await screen.findByRole('link', { name: 'уточнение.pdf' })).toBeInTheDocument()
+    expect(uploads).toEqual(['/api/v1/tasks/t1/reports/r1/files|уточнение.pdf'])
   })
 })

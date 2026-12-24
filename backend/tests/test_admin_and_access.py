@@ -330,7 +330,7 @@ def test_employee_with_documents_is_not_deleted(client: TestClient, login) -> No
         "/api/v1/tasks",
         json={
             "title": "Проверить склад",
-            "priority": "green",
+            "priority": "normal",
             "start_date": today.isoformat(),
             "due_date": (today + timedelta(days=3)).isoformat(),
             "assignee_id": person["id"],
