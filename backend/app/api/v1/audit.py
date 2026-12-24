@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, HTTPException, Query
 
@@ -21,6 +21,16 @@ from app.schemas.audit import (
 from app.services import audit_service
 
 router = APIRouter(tags=["audit"])
+
+MessageKind = Literal["action", "change", "info", "updates", "all"]
+JournalLevel = Literal["info", "critical"]
+
+
+def _unread_out(db: DbSession, user: CurrentUser) -> UnreadOut:
+    return UnreadOut(
+        unread=audit_service.unread_count(db, user),
+        action_unread=audit_service.unread_count(db, user, kind="action"),
+    )
 
 
 @router.get("/audit/cleanup", response_model=CleanupSuggestionOut | None)
@@ -47,29 +57,41 @@ def list_messages(
     unread: bool = Query(default=False, description="Только непрочитанные"),
     limit: int = Query(default=20, ge=1, le=100),
     before: Annotated[datetime | None, Query(description="Курсор: старше этой даты")] = None,
+    before_seq: Annotated[int | None, Query(description="Курсор: порядковый номер")] = None,
+    kind: Annotated[MessageKind | None, Query(description="Тип уведомления")] = None,
 ) -> MessagesOut:
-    """Служебные сообщения текущего пользователя, свежие сверху."""
+    """Уведомления текущего пользователя, свежие сверху."""
     audit_service.maybe_offer_cleanup(db, user)
-    return audit_service.messages(db, user, unread_only=unread, limit=limit, before=before)
+    return audit_service.messages(
+        db,
+        user,
+        unread_only=unread,
+        limit=limit,
+        before=before,
+        before_seq=before_seq,
+        kind=kind,
+    )
 
 
 @router.get("/messages/count", response_model=UnreadOut)
 def unread_messages(user: CurrentUser, db: DbSession) -> UnreadOut:
     """Сколько сообщений не прочитано — для счётчика на колокольчике."""
     audit_service.maybe_offer_cleanup(db, user)
-    return UnreadOut(unread=audit_service.unread_count(db, user))
+    return _unread_out(db, user)
 
 
 @router.post("/messages/read", response_model=UnreadOut)
 def read_messages(payload: MarkReadIn, user: CurrentUser, db: DbSession) -> UnreadOut:
     """Отметить выбранные сообщения прочитанными."""
-    return UnreadOut(unread=audit_service.mark_read(db, user, payload.ids))
+    audit_service.mark_read(db, user, payload.ids)
+    return _unread_out(db, user)
 
 
 @router.post("/messages/read-all", response_model=UnreadOut)
 def read_all_messages(user: CurrentUser, db: DbSession) -> UnreadOut:
     """Отметить все сообщения прочитанными."""
-    return UnreadOut(unread=audit_service.mark_all_read(db, user))
+    audit_service.mark_all_read(db, user)
+    return _unread_out(db, user)
 
 
 @router.get("/audit", response_model=list[AuditEventOut])
@@ -79,8 +101,11 @@ def journal(
     action: Annotated[str | None, Query(description="Код события")] = None,
     entity_kind: Annotated[str | None, Query(description="Тип объекта")] = None,
     entity_id: Annotated[uuid.UUID | None, Query(description="Объект")] = None,
+    q: Annotated[str | None, Query(description="Поиск по событию, объекту, сотруднику")] = None,
+    level: Annotated[JournalLevel | None, Query(description="Уровень события")] = None,
     limit: int = Query(default=50, ge=1, le=100),
     before: Annotated[datetime | None, Query(description="Курсор: старше этой даты")] = None,
+    before_seq: Annotated[int | None, Query(description="Курсор: порядковый номер")] = None,
 ) -> list[AuditEventOut]:
     """Журнал действий: директор видит всё, остальные — свои действия."""
     try:
@@ -90,8 +115,11 @@ def journal(
             action=action,
             entity_kind=entity_kind,
             entity_id=entity_id,
+            q=q,
+            level=level,
             limit=limit,
             before=before,
+            before_seq=before_seq,
         )
     except audit_service.AuditError as exc:  # pragma: no cover - защита на будущее
         raise HTTPException(exc.status_code, exc.message) from exc

@@ -459,6 +459,19 @@ def submit(db: Session, user: User, correction_id: uuid.UUID) -> SalesPlanCorrec
     if not changed:
         raise CorrectionError("В корректировке нет изменений относительно плана")
     correction.status = "on_review"
+    audit_service.record(
+        db,
+        actor=user,
+        action="correction.submitted",
+        summary=(
+            f"Корректировка плана {plan.manager.full_name} на {plan.year} год "
+            "отправлена на согласование"
+        ),
+        entity_id=plan.id,
+        entity_label=f"{plan.manager.full_name}, {plan.year}",
+        payload={"correction_id": str(correction.id), "reason": correction.reason},
+        year=plan.year,
+    )
     db.commit()
     return _serialize(db, _require_correction(db, correction_id))
 
@@ -549,6 +562,7 @@ def approve(db: Session, user: User, correction_id: uuid.UUID) -> SalesPlanCorre
         ),
         entity_id=plan.id,
         entity_label=f"{plan.manager.full_name}, {plan.year}",
+        audience=[audit_service.user_marker(plan.manager)],
         year=plan.year,
     )
     db.commit()

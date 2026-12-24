@@ -1,0 +1,224 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=1440, initial-scale=1">
+  <title>Вариант C — Компактный центр уведомлений</title>
+  <link rel="stylesheet" href="mockups.css">
+  <style>
+    .top-bell.active { border-color: var(--accent-line); background: var(--accent-soft); color: var(--accent-ink); }
+    .top-bell.active svg { color: var(--accent); }
+
+    /* Background work screen: deliberately quiet; the drawer is the subject. */
+    .work-page { padding: 8px 34px 0 36px; }
+    .work-head { display: flex; align-items: flex-start; justify-content: space-between; margin-bottom: 22px; }
+    .work-head h1 { margin: 0 0 8px; font-size: 30px; font-weight: 700; letter-spacing: -0.75px; line-height: 1.1; }
+    .work-sub { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 13px; }
+    .year-chip { padding: 3px 8px; border-radius: 7px; background: var(--accent-soft); color: var(--accent-ink); font-size: 11px; font-weight: 700; }
+    .work-actions { display: flex; gap: 9px; margin-top: 21px; }
+    .work-actions .btn { min-height: 36px; font-size: 12px; }
+    .work-tabs { display: flex; gap: 26px; margin-bottom: 15px; border-bottom: 1px solid var(--line); }
+    .work-tab { padding-bottom: 11px; color: var(--muted); font-size: 12.5px; font-weight: 600; }
+    .work-tab.active { color: var(--accent-ink); box-shadow: inset 0 -2px 0 var(--accent); }
+    .work-card { overflow: hidden; border: 1px solid var(--line); border-radius: 17px; background: var(--surface); box-shadow: var(--shadow-soft); }
+    .work-card-head { display: flex; align-items: center; justify-content: space-between; padding: 15px 18px; border-bottom: 1px solid var(--line); }
+    .work-card-head strong { font-size: 13px; }
+    .work-card-head span { color: var(--faint); font-size: 11px; }
+    .work-table { width: 100%; border-collapse: collapse; table-layout: fixed; }
+    .work-table th { padding: 11px 15px; background: #fbfbfe; color: #838aa0; font-size: 10px; font-weight: 700; letter-spacing: .55px; text-align: left; text-transform: uppercase; }
+    .work-table td { height: 43px; padding: 0 15px; border-top: 1px solid #eff1f7; color: #636b84; font-size: 11.5px; }
+    .work-table th:nth-child(1), .work-table td:nth-child(1) { width: 27%; }
+    .work-table th:nth-child(2), .work-table td:nth-child(2) { width: 33%; }
+    .work-table th:nth-child(3), .work-table td:nth-child(3),
+    .work-table th:nth-child(4), .work-table td:nth-child(4),
+    .work-table th:nth-child(5), .work-table td:nth-child(5) { width: 13.33%; text-align: right; }
+    .work-table .client { color: #4b5470; font-weight: 600; }
+    .work-table .num { color: #4d5874; font-variant-numeric: tabular-nums; }
+
+    .scrim { position: absolute; z-index: 30; top: 66px; right: 0; bottom: 0; left: 0; background: rgba(22, 29, 48, 0.25); backdrop-filter: saturate(.8) blur(.7px); }
+    .drawer { position: absolute; z-index: 40; top: 76px; right: 16px; bottom: 16px; display: flex; flex-direction: column; width: 463px; overflow: hidden; border: 1px solid rgba(229, 231, 243, .9); border-radius: 22px; background: var(--surface); box-shadow: -18px 24px 65px rgba(24, 31, 57, .2), 0 4px 16px rgba(24, 31, 57, .08); }
+    .drawer-head { padding: 20px 21px 0; }
+    .drawer-title-row { display: flex; align-items: flex-start; justify-content: space-between; }
+    .drawer-eyebrow { margin-bottom: 5px; color: var(--accent); font-size: 9.5px; font-weight: 700; letter-spacing: 1.2px; text-transform: uppercase; }
+    .drawer h2 { margin: 0; font-size: 24px; font-weight: 700; letter-spacing: -0.55px; line-height: 1.15; }
+    .drawer-tools { display: flex; align-items: center; gap: 5px; margin-top: -2px; }
+    .drawer-tool { display: grid; place-items: center; width: 30px; height: 30px; padding: 0; border: 1px solid transparent; border-radius: 9px; background: transparent; color: #7d859b; }
+    .drawer-tool:hover { background: #f4f5fa; }
+    .drawer-tool svg { width: 16px; height: 16px; }
+    .drawer-sub { margin: 8px 0 14px; color: var(--muted); font-size: 12px; line-height: 1.45; }
+    .drawer-tabs { display: flex; gap: 4px; padding: 3px; border-radius: 11px; background: #f1f2f8; }
+    .drawer-tab { display: flex; flex: 1; align-items: center; justify-content: center; gap: 7px; min-height: 33px; padding: 0 8px; border-radius: 8px; color: #6d748b; font-size: 11.5px; font-weight: 600; }
+    .drawer-tab.active { background: #fff; color: var(--ink); box-shadow: 0 2px 7px rgba(25, 32, 63, .08); }
+    .drawer-tab .count { display: inline-grid; place-items: center; min-width: 19px; height: 18px; padding: 0 5px; border-radius: 999px; background: var(--amber-bg); color: var(--amber); font-size: 10px; font-weight: 700; }
+    .drawer-tab:not(.active) .count { background: #e9ebf4; color: #7d8499; }
+    .drawer-scroll { flex: 1; min-height: 0; overflow: hidden; padding: 4px 13px 10px; }
+    .drawer-label { display: flex; align-items: center; justify-content: space-between; margin: 17px 6px 8px; color: #7c8399; font-size: 9.5px; font-weight: 700; letter-spacing: 1.05px; text-transform: uppercase; }
+    .drawer-label span { color: #a0a6b7; font-weight: 600; letter-spacing: 0; }
+    .drawer-item { position: relative; display: flex; align-items: center; gap: 11px; min-height: 78px; margin-bottom: 6px; padding: 11px 9px 11px 11px; border: 1px solid #e9ebf4; border-radius: 14px; background: #fff; }
+    .drawer-item.selected { border-color: #d7d9ff; background: linear-gradient(90deg, #fbfbff 0%, #fff 100%); box-shadow: 0 4px 13px rgba(65, 57, 180, .07); }
+    .drawer-item.selected::before { content: ""; position: absolute; top: 13px; bottom: 13px; left: 0; width: 3px; border-radius: 0 3px 3px 0; background: var(--accent); }
+    .drawer-icon { display: grid; place-items: center; flex: none; width: 38px; height: 38px; border-radius: 11px; }
+    .drawer-icon svg { width: 19px; height: 19px; }
+    .drawer-icon.amber { background: var(--amber-bg); color: var(--amber); }
+    .drawer-icon.blue { background: var(--blue-bg); color: var(--blue); }
+    .drawer-copy { min-width: 0; flex: 1; }
+    .drawer-topline { display: flex; align-items: center; gap: 7px; margin-bottom: 2px; }
+    .drawer-tag { color: var(--amber); font-size: 9.5px; font-weight: 700; letter-spacing: .55px; text-transform: uppercase; }
+    .drawer-tag.neutral { color: #8b92a7; font-weight: 600; letter-spacing: 0; text-transform: none; font-size: 10px; }
+    .drawer-when { margin-left: auto; color: var(--faint); font-size: 10px; }
+    .drawer-item-title { margin: 0; color: var(--ink); font-size: 13px; font-weight: 650; line-height: 1.28; letter-spacing: -0.05px; }
+    .drawer-item-desc { margin-top: 3px; overflow: hidden; color: var(--muted); font-size: 11.5px; line-height: 1.35; text-overflow: ellipsis; white-space: nowrap; }
+    .drawer-item-desc b { color: #535d78; font-weight: 600; }
+    .drawer-go { display: grid; place-items: center; flex: none; width: 29px; height: 29px; padding: 0; border: 1px solid #e1e3f2; border-radius: 9px; background: #fff; color: var(--accent-ink); }
+    .drawer-go svg { width: 14px; height: 14px; }
+    .drawer-item.compact { min-height: 62px; margin-bottom: 0; padding-top: 9px; padding-bottom: 9px; border: 0; border-bottom: 1px solid #eef0f6; border-radius: 0; }
+    .drawer-item.compact .drawer-icon { width: 33px; height: 33px; border-radius: 10px; }
+    .drawer-item.compact .drawer-icon svg { width: 16px; height: 16px; }
+    .drawer-item.compact .drawer-item-title { font-size: 12px; font-weight: 600; }
+    .drawer-quiet { display: flex; align-items: center; gap: 8px; margin: 15px 5px 0; padding: 11px 12px; border: 1px solid #e8e9f6; border-radius: 11px; background: #f9f9fd; color: #68718a; font-size: 10.5px; line-height: 1.4; }
+    .drawer-quiet svg { width: 15px; height: 15px; flex: none; color: #7e87a0; }
+    .drawer-quiet a { margin-left: auto; color: var(--accent-ink); font-weight: 600; white-space: nowrap; }
+    .drawer-foot { display: flex; align-items: center; justify-content: space-between; min-height: 53px; padding: 10px 21px 12px; border-top: 1px solid var(--line); background: #fff; }
+    .drawer-foot .all { color: var(--accent-ink); font-size: 11.5px; font-weight: 650; }
+    .drawer-foot .settings { display: inline-flex; align-items: center; gap: 5px; color: #80889e; font-size: 10.5px; }
+    .drawer-foot .settings svg { width: 14px; height: 14px; }
+  </style>
+</head>
+<body>
+  <svg width="0" height="0" style="position:absolute">
+    <defs>
+      <symbol id="i-bell" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8a6 6 0 1 0-12 0c0 5-2 6-2 6h16s-2-1-2-6"/><path d="M10.3 19a2 2 0 0 0 3.4 0"/></symbol>
+      <symbol id="i-chart" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></symbol>
+      <symbol id="i-box" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M3.5 7.5 12 3l8.5 4.5v9L12 21l-8.5-4.5z"/><path d="m3.7 7.6 8.3 4.3 8.3-4.3M12 12v9"/></symbol>
+      <symbol id="i-book" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v16H6.5A2.5 2.5 0 0 0 4 21.5z"/><path d="M4 21.5A2.5 2.5 0 0 1 6.5 19H20M8 7h7"/></symbol>
+      <symbol id="i-report" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M5 3h9l5 5v13H5z"/><path d="M14 3v5h5M8.5 13h7M8.5 17h7"/></symbol>
+      <symbol id="i-task" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="m8 12 3 3 5-6"/></symbol>
+      <symbol id="i-admin" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M4 8h9M17 8h3M4 16h3M11 16h9"/><circle cx="15" cy="8" r="2"/><circle cx="9" cy="16" r="2"/></symbol>
+      <symbol id="i-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></symbol>
+      <symbol id="i-search" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4.5 4.5"/></symbol>
+      <symbol id="i-sliders" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M4 7h9M18 7h2M4 17h2M11 17h9"/><circle cx="15.5" cy="7" r="2"/><circle cx="8.5" cy="17" r="2"/></symbol>
+      <symbol id="i-arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M13 6l6 6-6 6"/></symbol>
+      <symbol id="i-doc-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M5 3h9l5 5v13H5z"/><path d="M14 3v5h5M8.5 14.5l2.3 2.3 4.5-5"/></symbol>
+      <symbol id="i-adjust" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M5 8h14M5 16h14"/><circle cx="9" cy="8" r="2.2" fill="currentColor" fill-opacity=".16"/><circle cx="15" cy="16" r="2.2" fill="currentColor" fill-opacity=".16"/></symbol>
+      <symbol id="i-return" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M9 5 4 10l5 5"/><path d="M4 10h9a6 6 0 0 1 6 6v2"/></symbol>
+      <symbol id="i-calendar" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="5" width="16" height="15" rx="3"/><path d="M8 3v4M16 3v4M4 10h16m-10 4 2 2 4-4"/></symbol>
+      <symbol id="i-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 4.5 4.5L19 7"/></symbol>
+      <symbol id="i-eye" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M2.5 12s3.5-6 9.5-6 9.5 6 9.5 6-3.5 6-9.5 6-9.5-6-9.5-6z"/><circle cx="12" cy="12" r="2.5"/></symbol>
+      <symbol id="i-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M20 15.5A8.5 8.5 0 0 1 8.5 4 8.5 8.5 0 1 0 20 15.5z"/></symbol>
+      <symbol id="i-close" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+      <symbol id="i-plus" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></symbol>
+    </defs>
+  </svg>
+
+  <div class="app">
+    <aside class="sidebar">
+      <div class="brand-row"><div class="brand">erp_lite</div><div class="collapse-mark">‹</div></div>
+      <div class="nav-caption">Рабочее пространство</div>
+      <div class="nav-item active"><svg><use href="#i-chart"/></svg>Планирование<svg class="chev"><use href="#i-chev"/></svg></div>
+      <div class="nav-item"><svg><use href="#i-box"/></svg>Закупки<svg class="chev"><use href="#i-chev"/></svg></div>
+      <div class="nav-item"><svg><use href="#i-book"/></svg>Справочники<svg class="chev"><use href="#i-chev"/></svg></div>
+      <div class="nav-item"><svg><use href="#i-report"/></svg>Отчёты<svg class="chev"><use href="#i-chev"/></svg></div>
+      <div class="nav-separator"></div>
+      <div class="nav-item"><svg><use href="#i-bell"/></svg>Уведомления<span class="nav-badge">3</span></div>
+      <div class="nav-item"><svg><use href="#i-task"/></svg>Задачи</div>
+      <div class="nav-item"><svg><use href="#i-admin"/></svg>Администрирование<svg class="chev"><use href="#i-chev"/></svg></div>
+      <div class="sidebar-foot"><strong>Коммерческий директор</strong><br>Видите только свои объекты и решения.</div>
+    </aside>
+
+    <main class="main">
+      <header class="topbar">
+        <div class="crumbs">Планирование&nbsp; / &nbsp;<b>Планы продаж</b></div>
+        <div class="top-actions">
+          <button class="icon-btn" aria-label="Поиск"><svg><use href="#i-search"/></svg></button>
+          <button class="top-bell active"><svg><use href="#i-bell"/></svg><span>Уведомления</span><span class="badge">3</span></button>
+          <button class="icon-btn" aria-label="Тёмная тема"><svg><use href="#i-moon"/></svg></button>
+          <div class="profile-pill"><div class="avatar">АС</div><div class="profile-meta"><span class="profile-name">Анна Соколова</span><span class="profile-role">Коммерческий директор</span></div></div>
+        </div>
+      </header>
+
+      <div class="work-page">
+        <div class="work-head">
+          <div><h1>Планирование продаж</h1><div class="work-sub">План Ирины Волковой <span class="year-chip">2027</span></div></div>
+          <div class="work-actions"><button class="btn"><svg><use href="#i-return"/></svg>Вернуть на доработку</button><button class="btn btn--primary">Утвердить план</button></div>
+        </div>
+        <div class="work-tabs"><div class="work-tab active">План</div><div class="work-tab">Корректировки</div><div class="work-tab">История изменений</div></div>
+        <div class="work-card">
+          <div class="work-card-head"><strong>Строки плана</strong><span>5 клиентов · 42 позиции · автосохранение включено</span></div>
+          <table class="work-table">
+            <thead><tr><th>Клиент</th><th>Позиция</th><th>Январь</th><th>Февраль</th><th>Март</th></tr></thead>
+            <tbody>
+              <tr><td class="client">ООО «Вектор»</td><td>Концентрат молочного белка</td><td class="num">12 000</td><td class="num">14 000</td><td class="num">13 500</td></tr>
+              <tr><td class="client">ООО «Вектор»</td><td>Изолят сывороточного белка</td><td class="num">8 400</td><td class="num">9 200</td><td class="num">9 800</td></tr>
+              <tr><td class="client">АО «Северный берег»</td><td>Концентрат молочного белка</td><td class="num">16 000</td><td class="num">16 000</td><td class="num">18 000</td></tr>
+              <tr><td class="client">АО «Северный берег»</td><td>Лактоза пищевая</td><td class="num">4 500</td><td class="num">4 500</td><td class="num">5 000</td></tr>
+              <tr><td class="client">ООО «Ромашка»</td><td>Сыворотка сухая</td><td class="num">3 200</td><td class="num">3 200</td><td class="num">3 600</td></tr>
+              <tr><td class="client">ООО «Ромашка»</td><td>Концентрат молочного белка</td><td class="num">7 000</td><td class="num">7 500</td><td class="num">8 000</td></tr>
+              <tr><td class="client">ООО «Полярный»</td><td>Изолят сывороточного белка</td><td class="num">2 800</td><td class="num">3 000</td><td class="num">3 200</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="scrim"></div>
+      <aside class="drawer" aria-label="Центр уведомлений">
+        <div class="drawer-head">
+          <div class="drawer-title-row">
+            <div><div class="drawer-eyebrow">Центр уведомлений</div><h2>Уведомления</h2></div>
+            <div class="drawer-tools"><button class="drawer-tool" aria-label="Настроить уведомления"><svg><use href="#i-sliders"/></svg></button><button class="drawer-tool" aria-label="Закрыть"><svg><use href="#i-close"/></svg></button></div>
+          </div>
+          <p class="drawer-sub">3 решения ждут вас. Остальное — в журнале и в карточках объектов.</p>
+          <div class="drawer-tabs"><div class="drawer-tab active">Требуют действия <span class="count">3</span></div><div class="drawer-tab">Изменения <span class="count">2</span></div></div>
+        </div>
+
+        <div class="drawer-scroll">
+          <div class="drawer-label"><span>Решить сейчас</span><span>3</span></div>
+          <article class="drawer-item selected">
+            <div class="drawer-icon amber"><svg><use href="#i-doc-check"/></svg></div>
+            <div class="drawer-copy">
+              <div class="drawer-topline"><span class="drawer-tag">Согласование</span><span class="drawer-when">5 мин</span></div>
+              <div class="drawer-item-title">План продаж на 2027 год</div>
+              <div class="drawer-item-desc"><b>Ирина Волкова</b> · 5 клиентов, 42 строки</div>
+            </div>
+            <button class="drawer-go" aria-label="Открыть план"><svg><use href="#i-arrow"/></svg></button>
+          </article>
+          <article class="drawer-item">
+            <div class="drawer-icon amber"><svg><use href="#i-adjust"/></svg></div>
+            <div class="drawer-copy">
+              <div class="drawer-topline"><span class="drawer-tag">Корректировка</span><span class="drawer-when">18 мин</span></div>
+              <div class="drawer-item-title">Корректировка · ООО «Вектор»</div>
+              <div class="drawer-item-desc"><b>Ирина Волкова</b> · перенос 120 кг на II квартал</div>
+            </div>
+            <button class="drawer-go" aria-label="Открыть корректировку"><svg><use href="#i-arrow"/></svg></button>
+          </article>
+          <article class="drawer-item">
+            <div class="drawer-icon amber"><svg><use href="#i-return"/></svg></div>
+            <div class="drawer-copy">
+              <div class="drawer-topline"><span class="drawer-tag">Нужно отправить заново</span><span class="drawer-when">1 ч</span></div>
+              <div class="drawer-item-title">Годовой план на 2027 год</div>
+              <div class="drawer-item-desc">Согласование снято после правки плана Волковой</div>
+            </div>
+            <button class="drawer-go" aria-label="Открыть годовой план"><svg><use href="#i-arrow"/></svg></button>
+          </article>
+
+          <div class="drawer-label"><span>Для сведения</span><span>2</span></div>
+          <article class="drawer-item compact">
+            <div class="drawer-icon blue"><svg><use href="#i-calendar"/></svg></div>
+            <div class="drawer-copy"><div class="drawer-topline"><span class="drawer-tag neutral">Месяц закрыт</span><span class="drawer-when">вчера, 18:40</span></div><div class="drawer-item-title">Ноябрь 2026 · снимок v3</div></div>
+          </article>
+          <article class="drawer-item compact">
+            <div class="drawer-icon blue"><svg><use href="#i-check"/></svg></div>
+            <div class="drawer-copy"><div class="drawer-topline"><span class="drawer-tag neutral">Годовой план утверждён</span><span class="drawer-when">вчера, 17:05</span></div><div class="drawer-item-title">ЭД подтвердил план на 2027 год</div></div>
+          </article>
+
+          <div class="drawer-quiet"><svg><use href="#i-eye"/></svg><span>12 автосохранений свёрнуто — они не отвлекают.</span><a href="#">Журнал →</a></div>
+        </div>
+
+        <div class="drawer-foot">
+          <a class="all" href="#">Все уведомления →</a>
+          <a class="settings" href="#"><svg><use href="#i-sliders"/></svg>Настроить, что показывать</a>
+        </div>
+      </aside>
+    </main>
+  </div>
+</body>
+</html>

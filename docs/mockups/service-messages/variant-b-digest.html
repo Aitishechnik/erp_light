@@ -1,0 +1,242 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=1440, initial-scale=1">
+  <title>Вариант B — Сводка по направлениям</title>
+  <link rel="stylesheet" href="mockups.css">
+  <style>
+    .page-head { display: flex; align-items: flex-start; justify-content: space-between; margin-bottom: 20px; }
+    .eyebrow { margin: 0 0 6px; color: var(--accent); font-size: 10.5px; font-weight: 700; letter-spacing: 1.25px; text-transform: uppercase; }
+    h1 { margin: 0 0 8px; font-size: 30px; font-weight: 700; letter-spacing: -0.8px; line-height: 1.1; }
+    .page-sub { margin: 0; color: var(--muted); font-size: 13px; }
+    .switch-row { display: flex; align-items: center; gap: 12px; margin-top: 18px; }
+    .view-switch { display: flex; gap: 3px; padding: 3px; border: 1px solid var(--line); border-radius: 11px; background: #f0f2f8; }
+    .view-switch span { padding: 6px 14px; border-radius: 8px; color: var(--muted); font-size: 12px; font-weight: 600; }
+    .view-switch .on { background: #fff; color: var(--ink); box-shadow: 0 2px 7px rgba(30, 35, 65, 0.08); }
+    .head-actions { display: flex; gap: 9px; align-items: center; margin-top: 23px; }
+    .head-actions .btn { min-height: 36px; font-size: 12px; }
+    .head-actions svg { width: 15px; height: 15px; }
+    .stats { display: grid; grid-template-columns: 1.1fr 1fr 1fr; gap: 12px; margin-bottom: 21px; }
+    .stat { display: flex; align-items: center; justify-content: space-between; min-height: 108px; padding: 17px 20px 15px 21px; border: 1px solid var(--line); border-radius: 16px; background: var(--surface); box-shadow: var(--shadow-soft); }
+    .stat--action { border-color: #f2d9b7; background: linear-gradient(125deg, #fff9f1 0%, #fffdf9 70%, #fff 100%); }
+    .stat--change { border-color: #e4e7fb; background: linear-gradient(125deg, #f7f8ff 0%, #fff 70%); }
+    .stat--quiet { background: #fbfbfd; }
+    .stat-label { color: #7a8197; font-size: 11px; font-weight: 600; letter-spacing: 0.1px; }
+    .stat-line { display: flex; align-items: baseline; gap: 8px; margin-top: 4px; }
+    .stat-value { color: var(--ink); font-size: 31px; font-weight: 700; line-height: 1; letter-spacing: -0.8px; }
+    .stat--action .stat-value { color: #a65809; }
+    .stat--change .stat-value { color: #344cc0; }
+    .stat-note { margin-top: 6px; color: var(--faint); font-size: 11px; }
+    .stat-badge { display: grid; place-items: center; width: 42px; height: 42px; border-radius: 13px; }
+    .stat-badge svg { width: 20px; height: 20px; }
+    .stat--action .stat-badge { background: var(--amber-bg); color: var(--amber); }
+    .stat--change .stat-badge { background: var(--blue-bg); color: var(--blue); }
+    .stat--quiet .stat-badge { background: #eff1f7; color: #69718a; }
+    .columns { display: grid; grid-template-columns: minmax(0, 1fr) 314px; gap: 19px; align-items: start; }
+    .section-head { display: flex; align-items: center; gap: 8px; margin: 0 1px 10px; }
+    .section-title { margin: 0; color: var(--ink); font-size: 14px; font-weight: 700; letter-spacing: -0.1px; }
+    .section-count { display: inline-grid; place-items: center; min-width: 21px; height: 20px; padding: 0 6px; border-radius: 999px; background: var(--amber-bg); color: var(--amber); font-size: 10.5px; font-weight: 700; }
+    .section-side { margin-left: auto; color: var(--faint); font-size: 11px; }
+    .decision { display: flex; align-items: center; gap: 15px; min-height: 99px; margin-bottom: 9px; padding: 14px 16px 14px 16px; border: 1px solid var(--line); border-radius: 15px; background: var(--surface); box-shadow: var(--shadow-soft); }
+    .decision:last-of-type { margin-bottom: 0; }
+    .decision-icon { display: grid; place-items: center; flex: none; width: 43px; height: 43px; border-radius: 13px; background: var(--amber-bg); color: var(--amber); }
+    .decision-icon svg { width: 21px; height: 21px; }
+    .decision-copy { min-width: 0; flex: 1; }
+    .decision-top { display: flex; align-items: center; gap: 7px; margin-bottom: 3px; }
+    .decision-tag { color: var(--amber); font-size: 10px; font-weight: 700; letter-spacing: 0.7px; text-transform: uppercase; }
+    .decision-top .when { color: var(--faint); font-size: 10.5px; }
+    .decision-title { margin: 0; color: var(--ink); font-size: 15px; font-weight: 650; letter-spacing: -0.15px; line-height: 1.28; }
+    .decision-desc { margin-top: 3px; overflow: hidden; color: var(--muted); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+    .decision-desc b { color: #4f5873; font-weight: 600; }
+    .decision-open { flex: none; }
+    .decision-open .btn { min-height: 35px; padding: 0 11px 0 13px; border-color: #dbdcf5; background: #fbfbff; color: var(--accent-ink); font-size: 11.5px; border-radius: 9px; }
+    .decision-open svg { width: 14px; height: 14px; }
+    .change-title { margin-top: 20px; }
+    .change-title .section-count { background: var(--blue-bg); color: var(--blue); }
+    .change-card { border: 1px solid var(--line); border-radius: 15px; background: var(--surface); box-shadow: var(--shadow-soft); overflow: hidden; }
+    .change-row { display: flex; align-items: center; gap: 12px; min-height: 61px; padding: 10px 15px 10px 14px; }
+    .change-row + .change-row { border-top: 1px solid #edf0f6; }
+    .change-icon { display: grid; place-items: center; flex: none; width: 33px; height: 33px; border-radius: 10px; background: var(--blue-bg); color: var(--blue); }
+    .change-icon svg { width: 16px; height: 16px; }
+    .change-copy { min-width: 0; flex: 1; }
+    .change-name { color: var(--ink-2); font-size: 12.5px; font-weight: 600; }
+    .change-desc { margin-top: 1px; color: var(--faint); font-size: 11px; }
+    .change-time { flex: none; color: var(--faint); font-size: 10.5px; }
+    .side-stack { display: flex; flex-direction: column; gap: 14px; }
+    .side-card { padding: 17px 18px 16px; border: 1px solid var(--line); border-radius: 16px; background: var(--surface); box-shadow: var(--shadow-soft); }
+    .side-title { margin: 0 0 14px; color: var(--ink); font-size: 12.5px; font-weight: 700; }
+    .direction { margin-bottom: 14px; }
+    .direction:last-of-type { margin-bottom: 0; }
+    .direction-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; color: #5e6781; font-size: 11.5px; font-weight: 550; }
+    .direction-head b { color: var(--ink-2); font-size: 11.5px; font-weight: 700; }
+    .track { height: 5px; border-radius: 99px; background: #f0f1f7; overflow: hidden; }
+    .track i { display: block; height: 100%; border-radius: 99px; background: var(--accent); }
+    .track i.amber { background: #db9a46; }
+    .track i.blue { background: #7894e4; }
+    .side-note { margin-top: 12px; padding-top: 11px; border-top: 1px solid #eef0f6; color: var(--faint); font-size: 10.5px; line-height: 1.45; }
+    .quiet-card { background: linear-gradient(150deg, #fbfbfe 0%, #ffffff 80%); }
+    .quiet-head { display: flex; align-items: center; gap: 8px; margin-bottom: 11px; }
+    .quiet-head svg { width: 16px; height: 16px; color: #7c849a; }
+    .quiet-head .side-title { margin: 0; }
+    .quiet-big { display: flex; align-items: baseline; gap: 7px; margin-bottom: 4px; }
+    .quiet-big strong { color: var(--ink-2); font-size: 23px; line-height: 1; font-weight: 700; letter-spacing: -0.5px; }
+    .quiet-big span { color: #69718a; font-size: 11.5px; line-height: 1.3; }
+    .quiet-list { margin: 12px 0 0; padding: 0; list-style: none; }
+    .quiet-list li { display: flex; align-items: center; gap: 7px; margin-top: 7px; color: var(--muted); font-size: 11px; }
+    .quiet-list li::before { content: ""; width: 4px; height: 4px; flex: none; border-radius: 50%; background: #b8bdcb; }
+    .side-link { display: inline-flex; align-items: center; gap: 5px; margin-top: 12px; color: var(--accent-ink); font-size: 11px; font-weight: 600; }
+    .side-link svg { width: 13px; height: 13px; }
+  </style>
+</head>
+<body>
+  <svg width="0" height="0" style="position:absolute">
+    <defs>
+      <symbol id="i-bell" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8a6 6 0 1 0-12 0c0 5-2 6-2 6h16s-2-1-2-6"/><path d="M10.3 19a2 2 0 0 0 3.4 0"/></symbol>
+      <symbol id="i-chart" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></symbol>
+      <symbol id="i-box" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M3.5 7.5 12 3l8.5 4.5v9L12 21l-8.5-4.5z"/><path d="m3.7 7.6 8.3 4.3 8.3-4.3M12 12v9"/></symbol>
+      <symbol id="i-book" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v16H6.5A2.5 2.5 0 0 0 4 21.5z"/><path d="M4 21.5A2.5 2.5 0 0 1 6.5 19H20M8 7h7"/></symbol>
+      <symbol id="i-report" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M5 3h9l5 5v13H5z"/><path d="M14 3v5h5M8.5 13h7M8.5 17h7"/></symbol>
+      <symbol id="i-task" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="m8 12 3 3 5-6"/></symbol>
+      <symbol id="i-admin" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M4 8h9M17 8h3M4 16h3M11 16h9"/><circle cx="15" cy="8" r="2"/><circle cx="9" cy="16" r="2"/></symbol>
+      <symbol id="i-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></symbol>
+      <symbol id="i-search" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4.5 4.5"/></symbol>
+      <symbol id="i-sliders" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M4 7h9M18 7h2M4 17h2M11 17h9"/><circle cx="15.5" cy="7" r="2"/><circle cx="8.5" cy="17" r="2"/></symbol>
+      <symbol id="i-arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M13 6l6 6-6 6"/></symbol>
+      <symbol id="i-doc-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M5 3h9l5 5v13H5z"/><path d="M14 3v5h5M8.5 14.5l2.3 2.3 4.5-5"/></symbol>
+      <symbol id="i-adjust" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M5 8h14M5 16h14"/><circle cx="9" cy="8" r="2.2" fill="currentColor" fill-opacity=".16"/><circle cx="15" cy="16" r="2.2" fill="currentColor" fill-opacity=".16"/></symbol>
+      <symbol id="i-return" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M9 5 4 10l5 5"/><path d="M4 10h9a6 6 0 0 1 6 6v2"/></symbol>
+      <symbol id="i-calendar" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="5" width="16" height="15" rx="3"/><path d="M8 3v4M16 3v4M4 10h16m-10 4 2 2 4-4"/></symbol>
+      <symbol id="i-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 4.5 4.5L19 7"/></symbol>
+      <symbol id="i-target" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="4.5"/><circle cx="12" cy="12" r="1" fill="currentColor" stroke="none"/></symbol>
+      <symbol id="i-layers" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="m12 3 9 5-9 5-9-5z"/><path d="m3 12 9 5 9-5M3 16l9 5 9-5"/></symbol>
+      <symbol id="i-eye" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M2.5 12s3.5-6 9.5-6 9.5 6 9.5 6-3.5 6-9.5 6-9.5-6-9.5-6z"/><circle cx="12" cy="12" r="2.5"/></symbol>
+      <symbol id="i-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M20 15.5A8.5 8.5 0 0 1 8.5 4 8.5 8.5 0 1 0 20 15.5z"/></symbol>
+    </defs>
+  </svg>
+
+  <div class="app">
+    <aside class="sidebar">
+      <div class="brand-row"><div class="brand">erp_lite</div><div class="collapse-mark">‹</div></div>
+      <div class="nav-caption">Рабочее пространство</div>
+      <div class="nav-item"><svg><use href="#i-chart"/></svg>Планирование<svg class="chev"><use href="#i-chev"/></svg></div>
+      <div class="nav-item"><svg><use href="#i-box"/></svg>Закупки<svg class="chev"><use href="#i-chev"/></svg></div>
+      <div class="nav-item"><svg><use href="#i-book"/></svg>Справочники<svg class="chev"><use href="#i-chev"/></svg></div>
+      <div class="nav-item"><svg><use href="#i-report"/></svg>Отчёты<svg class="chev"><use href="#i-chev"/></svg></div>
+      <div class="nav-separator"></div>
+      <div class="nav-item active"><svg><use href="#i-bell"/></svg>Уведомления<span class="nav-badge">3</span></div>
+      <div class="nav-item"><svg><use href="#i-task"/></svg>Задачи</div>
+      <div class="nav-item"><svg><use href="#i-admin"/></svg>Администрирование<svg class="chev"><use href="#i-chev"/></svg></div>
+      <div class="sidebar-foot"><strong>Коммерческий директор</strong><br>Видите только свои объекты и решения.</div>
+    </aside>
+
+    <main class="main">
+      <header class="topbar">
+        <div class="crumbs">Рабочее пространство&nbsp; / &nbsp;<b>Уведомления</b></div>
+        <div class="top-actions">
+          <button class="icon-btn" aria-label="Поиск"><svg><use href="#i-search"/></svg></button>
+          <button class="top-bell"><svg><use href="#i-bell"/></svg><span>Уведомления</span><span class="badge">3</span></button>
+          <button class="icon-btn" aria-label="Тёмная тема"><svg><use href="#i-moon"/></svg></button>
+          <div class="profile-pill"><div class="avatar">АС</div><div class="profile-meta"><span class="profile-name">Анна Соколова</span><span class="profile-role">Коммерческий директор</span></div></div>
+        </div>
+      </header>
+
+      <div class="page">
+        <div class="page-head">
+          <div>
+            <div class="eyebrow">Центр уведомлений</div>
+            <h1>Уведомления</h1>
+            <p class="page-sub">Сводка по вашим направлениям · среда, 24 декабря</p>
+          </div>
+          <div class="head-actions">
+            <div class="view-switch"><span class="on">Сводка</span><span>Лента</span></div>
+            <button class="btn"><svg><use href="#i-sliders"/></svg>Настроить</button>
+          </div>
+        </div>
+
+        <div class="stats">
+          <div class="stat stat--action">
+            <div><div class="stat-label">Требуют вашего решения</div><div class="stat-line"><span class="stat-value">3</span></div><div class="stat-note">Согласования и возврат на доработку</div></div>
+            <div class="stat-badge"><svg><use href="#i-target"/></svg></div>
+          </div>
+          <div class="stat stat--change">
+            <div><div class="stat-label">Изменения для сведения</div><div class="stat-line"><span class="stat-value">2</span></div><div class="stat-note">Закрытие месяца и годовое согласование</div></div>
+            <div class="stat-badge"><svg><use href="#i-layers"/></svg></div>
+          </div>
+          <div class="stat stat--quiet">
+            <div><div class="stat-label">Скрыто из ленты</div><div class="stat-line"><span class="stat-value">12</span></div><div class="stat-note">Автосохранения объединены в одно событие</div></div>
+            <div class="stat-badge"><svg><use href="#i-eye"/></svg></div>
+          </div>
+        </div>
+
+        <div class="columns">
+          <div>
+            <div class="section-head"><h2 class="section-title">Требуют вашего решения</h2><span class="section-count">3</span><span class="section-side">Сначала — ближайшие по времени</span></div>
+            <div class="decision">
+              <div class="decision-icon"><svg><use href="#i-doc-check"/></svg></div>
+              <div class="decision-copy">
+                <div class="decision-top"><span class="decision-tag">Согласование</span><span class="when">5 минут назад</span></div>
+                <div class="decision-title">План продаж на 2027 год</div>
+                <div class="decision-desc"><b>Ирина Волкова</b> отправила план на согласование · 5 клиентов, 42 строки</div>
+              </div>
+              <div class="decision-open"><button class="btn">Открыть <svg><use href="#i-arrow"/></svg></button></div>
+            </div>
+            <div class="decision">
+              <div class="decision-icon"><svg><use href="#i-adjust"/></svg></div>
+              <div class="decision-copy">
+                <div class="decision-top"><span class="decision-tag">Корректировка</span><span class="when">18 минут назад</span></div>
+                <div class="decision-title">Корректировка плана · ООО «Вектор»</div>
+                <div class="decision-desc"><b>Ирина Волкова</b> просит перенести 120 кг на II квартал</div>
+              </div>
+              <div class="decision-open"><button class="btn">Открыть <svg><use href="#i-arrow"/></svg></button></div>
+            </div>
+            <div class="decision">
+              <div class="decision-icon"><svg><use href="#i-return"/></svg></div>
+              <div class="decision-copy">
+                <div class="decision-top"><span class="decision-tag">Нужно отправить заново</span><span class="when">1 час назад</span></div>
+                <div class="decision-title">Годовой план на 2027 год</div>
+                <div class="decision-desc">Согласование снято после правки <b>плана Волковой</b></div>
+              </div>
+              <div class="decision-open"><button class="btn">Открыть <svg><use href="#i-arrow"/></svg></button></div>
+            </div>
+
+            <div class="section-head change-title"><h2 class="section-title">Что изменилось</h2><span class="section-count">2</span><span class="section-side">Без необходимости отвечать</span></div>
+            <div class="change-card">
+              <div class="change-row">
+                <div class="change-icon"><svg><use href="#i-calendar"/></svg></div>
+                <div class="change-copy"><div class="change-name">Месяц закрыт: ноябрь 2026</div><div class="change-desc">Снимок v3 · отчёт по продажам зафиксирован</div></div>
+                <span class="change-time">вчера, 18:40</span>
+              </div>
+              <div class="change-row">
+                <div class="change-icon"><svg><use href="#i-check"/></svg></div>
+                <div class="change-copy"><div class="change-name">Годовой план на 2027 год утверждён</div><div class="change-desc">ЭД подтвердил план после повторной отправки</div></div>
+                <span class="change-time">вчера, 17:05</span>
+              </div>
+            </div>
+          </div>
+
+          <aside class="side-stack">
+            <div class="side-card">
+              <h2 class="side-title">По направлениям</h2>
+              <div class="direction"><div class="direction-head"><span>Планирование продаж</span><b>4</b></div><div class="track"><i class="amber" style="width:100%"></i></div></div>
+              <div class="direction"><div class="direction-head"><span>Итоги месяца</span><b>1</b></div><div class="track"><i class="blue" style="width:25%"></i></div></div>
+              <div class="direction"><div class="direction-head"><span>Справочники</span><b>0</b></div><div class="track"><i style="width:0%"></i></div></div>
+              <div class="side-note">В сводке — только ваши направления. Полный перечень ролей и объектов доступен в настройках.</div>
+            </div>
+            <div class="side-card quiet-card">
+              <div class="quiet-head"><svg><use href="#i-eye"/></svg><h2 class="side-title">Тише, но не мимо</h2></div>
+              <div class="quiet-big"><strong>12</strong><span>автосохранений плана<br>объединены в одно событие</span></div>
+              <ul class="quiet-list">
+                <li>свои действия не уведомляют</li>
+                <li>технические записи — только в журнале</li>
+                <li>повторы склеиваются по объекту</li>
+              </ul>
+              <a class="side-link" href="#">Журнал действий <svg><use href="#i-arrow"/></svg></a>
+            </div>
+          </aside>
+        </div>
+      </div>
+    </main>
+  </div>
+</body>
+</html>

@@ -258,6 +258,33 @@ def test_admin_actions_have_their_own_journal(client: TestClient, login) -> None
     assert "user.created" not in [row["action"] for row in regular]
 
 
+def test_security_changes_notify_executive_but_not_author(client: TestClient, login) -> None:
+    """Смена прав и блокировка — контрольный сигнал ЭД, а не строка автору."""
+    login("admin")
+    changed = client.put(
+        "/api/v1/access/sales_manager",
+        json={"rights": {"sales_plans": {"actions": ["view"], "scope": "own"}}},
+    )
+    assert changed.status_code == 200, changed.text
+    created = _create(client, login="notice_user", full_name="Сотрудник под контролем")
+    blocked = client.patch(f"/api/v1/admin/users/{created['id']}", json={"is_active": False})
+    assert blocked.status_code == 200, blocked.text
+
+    login("executive")
+    rows = client.get("/api/v1/messages").json()["rows"]
+    actions = {row["action"] for row in rows}
+    assert {"access.changed", "user.privileges_changed"} <= actions
+    assert all(
+        row["notification_kind"] == "change"
+        for row in rows
+        if row["action"] in {"access.changed", "user.privileges_changed"}
+    )
+
+    login("admin")
+    own = client.get("/api/v1/messages").json()["rows"]
+    assert all(row["action"] not in {"access.changed", "user.privileges_changed"} for row in own)
+
+
 def test_password_is_stored_as_hash() -> None:
     stored = hash_password("3f3H!df9")
     assert "3f3H!df9" not in stored

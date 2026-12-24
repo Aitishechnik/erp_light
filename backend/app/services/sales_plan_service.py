@@ -423,16 +423,22 @@ def update_items(
     was_approved = plan.status == "approved"
     if was_approved:
         plan.status = "on_review"
-    audit_service.record(
-        db,
-        actor=user,
-        action="sales_plan.items_changed",
-        summary=(f"План на {plan.year} год, {plan.manager.full_name}: строк {len(items)}"),
-        entity_id=plan.id,
-        entity_label=f"{plan.manager.full_name}, {plan.year}",
-        payload={"stroki": len(items), "bylo_utverzhden": was_approved},
-        year=plan.year,
-    )
+        # Черновик — рабочий шум, его сохранения не пишем отдельными событиями.
+        # Один след остаётся только у значимого перехода: утверждённый план
+        # изменили, и он снова ушёл на согласование.
+        audit_service.record(
+            db,
+            actor=user,
+            action="sales_plan.items_changed",
+            summary=(
+                f"План на {plan.year} год, {plan.manager.full_name}: "
+                f"изменён после утверждения, строк {len(items)}"
+            ),
+            entity_id=plan.id,
+            entity_label=f"{plan.manager.full_name}, {plan.year}",
+            payload={"stroki": len(items), "bylo_utverzhden": True},
+            year=plan.year,
+        )
     db.commit()
     if was_approved:
         invalidate_annual(db, plan.year, f"изменён план менеджера {plan.manager.full_name}")
@@ -448,6 +454,16 @@ def send_to_fill(db: Session, user: User, plan_id: uuid.UUID) -> SalesPlanOut:
     if plan.status != "draft":
         raise PlanError("На заполнение отправляется только черновик", status_code=409)
     plan.status = "filling"
+    audit_service.record(
+        db,
+        actor=user,
+        action="sales_plan.fill_requested",
+        summary=f"План продаж на {plan.year} год отдан на заполнение: {plan.manager.full_name}",
+        entity_id=plan.id,
+        entity_label=f"{plan.manager.full_name}, {plan.year}",
+        audience=[audit_service.user_marker(plan.manager)],
+        year=plan.year,
+    )
     db.commit()
     return _serialize(db, _require(db, plan_id))
 
@@ -465,6 +481,18 @@ def submit(db: Session, user: User, plan_id: uuid.UUID) -> SalesPlanOut:
     if not plan.items:
         raise PlanError("Нельзя отправить пустой план: заполните хотя бы одну строку")
     plan.status = "on_review"
+    audit_service.record(
+        db,
+        actor=user,
+        action="sales_plan.submitted",
+        summary=(
+            f"План продаж на {plan.year} год отправлен на согласование: "
+            f"{plan.manager.full_name}"
+        ),
+        entity_id=plan.id,
+        entity_label=f"{plan.manager.full_name}, {plan.year}",
+        year=plan.year,
+    )
     db.commit()
     return _serialize(db, _require(db, plan_id))
 
@@ -484,6 +512,7 @@ def approve(db: Session, user: User, plan_id: uuid.UUID) -> SalesPlanOut:
         summary=f"План продаж на {plan.year} год утверждён: {plan.manager.full_name}",
         entity_id=plan.id,
         entity_label=f"{plan.manager.full_name}, {plan.year}",
+        audience=[audit_service.user_marker(plan.manager)],
         year=plan.year,
     )
     db.commit()
@@ -502,6 +531,21 @@ def reject(db: Session, user: User, plan_id: uuid.UUID, reason: str) -> SalesPla
     if reason:
         suffix = f"Возврат на доработку: {reason}"
         plan.notes = f"{plan.notes}\n{suffix}" if plan.notes else suffix
+    reason_text = (reason or "").strip()
+    summary = f"План продаж на {plan.year} год возвращён на доработку: {plan.manager.full_name}"
+    if reason_text:
+        summary = f"{summary}. Причина: {reason_text}"
+    audit_service.record(
+        db,
+        actor=user,
+        action="sales_plan.rejected",
+        summary=summary,
+        entity_id=plan.id,
+        entity_label=f"{plan.manager.full_name}, {plan.year}",
+        audience=[audit_service.user_marker(plan.manager)],
+        payload={"reason": reason_text or None},
+        year=plan.year,
+    )
     db.commit()
     return _serialize(db, _require(db, plan_id))
 
@@ -523,6 +567,7 @@ def delete_plan(db: Session, user: User, plan_id: uuid.UUID) -> None:
         summary=f"Удалён план продаж на {plan.year} год: {plan.manager.full_name}",
         entity_id=plan.id,
         entity_label=f"{plan.manager.full_name}, {plan.year}",
+        audience=[audit_service.user_marker(plan.manager)],
         year=plan.year,
     )
     db.delete(plan)

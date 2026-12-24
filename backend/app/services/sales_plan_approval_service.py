@@ -256,6 +256,16 @@ def submit(db: Session, user: User, year: int) -> AnnualSalesPlanOut:
     approval.approved_by = None
     approval.approved_at = None
     approval.source_hash = source_hash
+    db.flush()
+    audit_service.record(
+        db,
+        actor=user,
+        action="annual_plan.submitted",
+        summary=f"Годовой план отдела продаж на {year} год отправлен на согласование",
+        entity_id=approval.id,
+        entity_label=f"Годовой план, {year}",
+        year=year,
+    )
     db.commit()
     return get_annual(db, user, year)
 
@@ -315,6 +325,20 @@ def reject(db: Session, user: User, year: int, reason: str) -> AnnualSalesPlanOu
     approval.approved_at = None
     if reason:
         approval.notes = _append_note(approval.notes, f"Возврат на доработку: {reason}")
+    summary = f"Годовой план отдела продаж на {year} год возвращён на доработку"
+    reason_text = (reason or "").strip()
+    if reason_text:
+        summary = f"{summary}. Причина: {reason_text}"
+    audit_service.record(
+        db,
+        actor=user,
+        action="annual_plan.returned",
+        summary=summary,
+        entity_id=approval.id,
+        entity_label=f"Годовой план, {year}",
+        payload={"reason": reason_text or None},
+        year=year,
+    )
     db.commit()
     return get_annual(db, user, year)
 
@@ -334,6 +358,20 @@ def reopen(db: Session, user: User, year: int, reason: str) -> AnnualSalesPlanOu
     approval.approved_at = None
     if reason:
         approval.notes = _append_note(approval.notes, f"Возврат в работу: {reason}")
+    summary = f"Годовой план отдела продаж на {year} год открыт заново"
+    reason_text = (reason or "").strip()
+    if reason_text:
+        summary = f"{summary}. Причина: {reason_text}"
+    audit_service.record(
+        db,
+        actor=user,
+        action="annual_plan.returned",
+        summary=summary,
+        entity_id=approval.id,
+        entity_label=f"Годовой план, {year}",
+        payload={"reason": reason_text or None, "reopened": True},
+        year=year,
+    )
     db.commit()
     return get_annual(db, user, year)
 

@@ -353,7 +353,14 @@ def _blocked_by(task: Task) -> list[str]:
     return [_dep_label(dep) for dep in task.dependencies if not _dep_satisfied(dep)]
 
 
-def _freeze_start(db: Session, user: User, dependent: Task, *, target: date | None = None) -> None:
+def _freeze_start(
+    db: Session,
+    user: User,
+    dependent: Task,
+    *,
+    target: date | None = None,
+    record_event: bool = True,
+) -> None:
     """Разблокировали задачу — фиксируем её старт в плане.
 
     Без ``target`` берём сегодняшний день (мастер закрыт). При снятии
@@ -381,6 +388,8 @@ def _freeze_start(db: Session, user: User, dependent: Task, *, target: date | No
             step.due_date = step.due_date + timedelta(days=shift)
         _renumber(dependent)
     dependent.updated_at = _now()
+    if not record_event:
+        return
     _record(
         db,
         user,
@@ -468,7 +477,7 @@ def _freeze_detached_dependent(
     target_date: date,
 ) -> None:
     """Зависимость исчезла вместе с мастером: фиксируем дату и объясняем почему."""
-    _freeze_start(db, user, dependent, target=target_date)
+    _freeze_start(db, user, dependent, target=target_date, record_event=False)
     _record(
         db,
         user,
@@ -845,13 +854,14 @@ def update_task(db: Session, user: User, task_id: uuid.UUID, payload: TaskUpdate
         # Правка описания — не повод дёргать исполнителя сообщением.
         db.commit()
         return _to_detail(_load(db, task_id), user)
+    changed_important = {"исполнитель", "приоритет", "сроки"} & set(changes)
     _record(
         db,
         user,
         "task.updated",
         task,
         f"Изменена задача «{task.title}»: {', '.join(changes)}",
-        audience=_audience(new_assignee or task.assignee),
+        audience=_audience(new_assignee or task.assignee) if changed_important else [],
     )
     if new_assignee is not None:
         _record(
@@ -931,7 +941,7 @@ def change_status(
             "task.reopened",
             task,
             summary,
-            audience=_audience(task.assignee, roles=(ROLE_EXECUTIVE_DIRECTOR,)),
+            audience=_audience(task.assignee),
         )
     else:
         _record(
@@ -1316,7 +1326,7 @@ def add_report(
                 "task.done",
                 task,
                 summary,
-                audience=_audience(creator, roles=(ROLE_EXECUTIVE_DIRECTOR,)),
+                audience=_audience(creator),
             )
         else:
             if step is not None:
@@ -1332,7 +1342,9 @@ def add_report(
                 "task.report_added",
                 task,
                 summary,
-                audience=_audience(creator),
+                # Промежуточный отчёт без закрытия этапа остаётся в карточке
+                # задачи и не создаёт уведомление.
+                audience=_audience(creator) if step is not None else [],
                 payload={"progress": report.progress, "step_id": str(step.id) if step else None},
             )
         db.commit()
@@ -1512,7 +1524,7 @@ def delete_task(db: Session, user: User, task_id: uuid.UUID) -> None:
         "task.deleted",
         task,
         f"Задача «{task.title}» удалена",
-        audience=_audience(task.assignee, roles=(ROLE_EXECUTIVE_DIRECTOR,)),
+        audience=_audience(task.assignee),
         task_link=False,
     )
     db.delete(task)

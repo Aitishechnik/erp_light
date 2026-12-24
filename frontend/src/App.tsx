@@ -9,6 +9,7 @@ import { FutureProductsPage } from './FutureProductsPage'
 import { ImportsPage } from './ImportsPage'
 import {
   IconAdmin,
+  IconBell,
   IconCatalogs,
   IconLogout,
   IconMoon,
@@ -19,11 +20,12 @@ import {
   IconSun,
   IconTasks,
 } from './icons'
+import { JournalPage } from './JournalPage'
 import { LoginPage } from './LoginPage'
-import { MessagesPage } from './MessagesPage'
 import { MonthResultsPage } from './MonthResultsPage'
 import { NomenclaturePage } from './NomenclaturePage'
 import { NotificationsBell } from './NotificationsBell'
+import { NotificationsPage } from './NotificationsPage'
 import { PlanFactPage } from './PlanFactPage'
 import { PurchasePlanPage } from './PurchasePlanPage'
 import { ReceiptsPage } from './ReceiptsPage'
@@ -58,7 +60,8 @@ type SectionId =
   | 'finance'
   | 'tasks'
   | 'imports'
-  | 'messages'
+  | 'notifications'
+  | 'journal'
   | 'users'
   | 'adminlog'
   | 'settings'
@@ -184,6 +187,12 @@ const GROUPS: Group[] = [
     ],
   },
   {
+    id: 'notifications',
+    title: 'Уведомления',
+    direct: true,
+    sections: [{ id: 'notifications', title: 'Уведомления', ready: true }],
+  },
+  {
     id: 'tasks',
     title: 'Задачи',
     direct: true,
@@ -201,7 +210,12 @@ const GROUPS: Group[] = [
         ready: true,
         perm: { block: 'imports', action: 'view' },
       },
-      { id: 'messages', title: 'Служебные сообщения', ready: true },
+      {
+        id: 'journal',
+        title: 'Журнал действий',
+        ready: true,
+        perm: { block: 'journal', action: 'view' },
+      },
       { id: 'users', title: 'Пользователи и роли', ready: true, adminOnly: true },
       { id: 'adminlog', title: 'Действия администратора', ready: true, adminOnly: true },
       { id: 'settings', title: 'Настройки приложения', ready: false },
@@ -216,6 +230,7 @@ const GROUP_ICONS: Record<string, typeof IconPlanning> = {
   catalogs: IconCatalogs,
   reports: IconReports,
   tasks: IconTasks,
+  notifications: IconBell,
   admin: IconAdmin,
 }
 
@@ -236,7 +251,8 @@ const SECTION_TO_PATH: Record<string, string> = {
   'future-counterparties': 'future-counterparties',
   countries: 'countries',
   imports: 'imports',
-  messages: 'messages',
+  notifications: 'notifications',
+  journal: 'journal',
   pricing: 'pricing',
   suppliers: 'suppliers',
   currencies: 'currencies',
@@ -254,7 +270,9 @@ const PATH_TO_SECTION: Record<string, SectionId> = Object.fromEntries(
 function parseHash(): Route {
   const raw = window.location.hash.replace(/^#\/?/, '')
   const [name, ...params] = raw.split('/').filter(Boolean)
-  const section = PATH_TO_SECTION[name ?? ''] ?? 'stock'
+  // Старые ссылки на смешанный экран ведут в уведомления; журнал теперь отдельный.
+  const normalized = name === 'messages' ? 'notifications' : name
+  const section = PATH_TO_SECTION[normalized ?? ''] ?? 'stock'
   return { section, params }
 }
 
@@ -273,6 +291,7 @@ export function App() {
   )
   const [theme, setTheme] = useState<Theme>(readTheme)
   const [collapsed, setCollapsed] = useState<boolean>(readSidebarCollapsed)
+  const [notificationUnread, setNotificationUnread] = useState(0)
 
   const toggleTheme = () => {
     const next: Theme = theme === 'dark' ? 'light' : 'dark'
@@ -402,6 +421,11 @@ export function App() {
                   >
                     <Icon />
                     <span className="nav-title">{group.title}</span>
+                    {group.id === 'notifications' && notificationUnread > 0 ? (
+                      <span className="nav-item-badge" data-testid="nav-notifications-badge">
+                        {notificationUnread > 99 ? '99+' : notificationUnread}
+                      </span>
+                    ) : null}
                   </button>
                 ) : (
                   <>
@@ -458,9 +482,19 @@ export function App() {
         <header className="topbar">
           <NotificationsBell
             showRoles={isAdmin(user)}
+            onUnreadChange={setNotificationUnread}
+            actionUnread={notificationUnread}
+            onOpenNotifications={() => {
+              setActive('notifications')
+              setOpenGroup('notifications')
+              setRoute({ section: 'notifications', params: [] })
+              window.location.hash = sectionHash('notifications')
+            }}
             onOpenJournal={() => {
-              setActive('messages')
+              setActive('journal')
               setOpenGroup('admin')
+              setRoute({ section: 'journal', params: [] })
+              window.location.hash = sectionHash('journal')
             }}
           />
           <button
@@ -524,7 +558,10 @@ export function App() {
             <ReceiptsPage user={user} focus={focus} />
           ) : null}
           {current.id === 'imports' && current.ready ? <ImportsPage user={user} /> : null}
-          {current.id === 'messages' && current.ready ? <MessagesPage user={user} /> : null}
+          {current.id === 'notifications' && current.ready ? (
+            <NotificationsPage user={user} onUnreadChange={setNotificationUnread} />
+          ) : null}
+          {current.id === 'journal' && current.ready ? <JournalPage user={user} /> : null}
           {current.id === 'users' && current.ready ? <UsersRolesPage user={user} /> : null}
           {current.id === 'adminlog' && current.ready ? <AdminLogPage /> : null}
           {current.id === 'tasks' && current.ready ? <TasksPage user={user} focus={focus} /> : null}

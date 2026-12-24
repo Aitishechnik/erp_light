@@ -11,9 +11,10 @@ import hmac
 import secrets
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from app.models.audit import AuditEvent
 from app.models.auth import (
     ROLE_ADMIN,
     ROLE_COMMERCIAL_DIRECTOR,
@@ -25,7 +26,7 @@ from app.models.auth import (
     AuthSession,
     User,
 )
-from app.services import audit_service
+from app.services import audit_service, login_guard
 
 SESSION_COOKIE = "erp_lite_session"
 PBKDF2_ITERATIONS = 210_000
@@ -68,7 +69,7 @@ def authenticate(db: Session, login: str, password: str) -> User | None:
 
 
 def _log_failure(db: Session, login: str) -> None:
-    """Неудачный вход — критическое событие для исполнительного директора."""
+    """Неудачный вход — только журнал; серия для администратора и ЭД."""
     audit_service.record(
         db,
         actor=None,
@@ -77,6 +78,31 @@ def _log_failure(db: Session, login: str) -> None:
         actor_login=login,
         entity_label=login,
     )
+    db.flush()
+    since = datetime.now(UTC) - login_guard.FAILURE_WINDOW
+    recent = int(
+        db.execute(
+            select(func.count())
+            .select_from(AuditEvent)
+            .where(
+                AuditEvent.action == "auth.login_failed",
+                AuditEvent.entity_label == login,
+                AuditEvent.created_at >= since,
+            )
+        ).scalar_one()
+    )
+    if recent == login_guard.MAX_FAILURES:
+        audit_service.record(
+            db,
+            actor=None,
+            action="auth.failures_burst",
+            summary=(
+                f"Серия неудачных попыток входа: {login} — "
+                f"{recent} за {int(login_guard.FAILURE_WINDOW.total_seconds() // 60)} минут"
+            ),
+            entity_label=login,
+            payload={"login": login, "attempts": recent},
+        )
     db.commit()
 
 

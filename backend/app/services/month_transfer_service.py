@@ -282,6 +282,17 @@ def transfer_drafts(db: Session, user: User, year: int, month: int) -> TransferR
             )
         )
     total_lines = sum(row.lines for row in result.created)
+    manager_ids: list[uuid.UUID] = []
+    if result.created:
+        manager_ids = list(
+            db.execute(
+                select(SalesPlan.manager_id).where(
+                    SalesPlan.id.in_([row.plan_id for row in result.created])
+                )
+            )
+            .scalars()
+            .all()
+        )
     audit_service.record(
         db,
         actor=user,
@@ -291,6 +302,7 @@ def transfer_drafts(db: Session, user: User, year: int, month: int) -> TransferR
             f"{state.target_year}: менеджеров {len(result.created)}, строк {total_lines}"
         ),
         entity_label=f"{month:02d}.{year}",
+        audience=[audit_service.user_marker(manager_id) for manager_id in manager_ids],
         payload={
             "created": [row.manager_name for row in result.created],
             "skipped": [row.manager_name for row in result.skipped],

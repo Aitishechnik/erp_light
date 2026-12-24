@@ -1,8 +1,8 @@
-"""Служебные сообщения и журнал действий.
+"""Уведомления и журнал действий.
 
-Проверяем главное: критические события попадают исполнительному директору,
-другие роли их пока не получают, прочитанность работает, а журнал показывает
-свои действия всем, а исполнительному — все.
+Проверяем разделение сущностей: автосохранения не создают уведомлений,
+результат согласования получает владелец плана, а не исполнительный директор,
+журнал остаётся полным следом, прочитанность работает по пользователю.
 """
 
 from __future__ import annotations
@@ -27,13 +27,13 @@ def _user(db: Session, login: str) -> User:
     return db.execute(select(User).where(User.login == login)).scalars().one()
 
 
-def _approve_plan(client: TestClient, login, catalog: dict[str, Any], db: Session) -> None:
+def _approve_plan(client: TestClient, login, catalog: dict[str, Any], db: Session) -> str:
     """План на 2026 год: создаём, заполняем, отправляем, утверждаем."""
     login("commercial")
     manager_id = _user(db, "sales").id
     created = client.post("/api/v1/sales-plans", json={"year": 2026, "manager_id": str(manager_id)})
     assert created.status_code == 201, created.text
-    plan_id = created.json()["id"]
+    plan_id = str(created.json()["id"])
     # Месяц берём незамороженный: прошедшие месяцы 2026 года править нельзя.
     editable = editable_months(2026)
     items = [
@@ -51,56 +51,68 @@ def _approve_plan(client: TestClient, login, catalog: dict[str, Any], db: Sessio
     assert client.post(f"/api/v1/sales-plans/{plan_id}/submit").status_code == 200
     login("commercial")
     assert client.post(f"/api/v1/sales-plans/{plan_id}/approve").status_code == 200
+    return plan_id
 
 
-def test_plan_approval_goes_to_executive_only(
+def test_plan_approval_notifies_manager_not_executive(
     client: TestClient, login, catalog: dict[str, Any], db_session: Session
 ) -> None:
     _approve_plan(client, login, catalog, db_session)
 
     login("commercial")
     as_commercial = client.get("/api/v1/messages").json()
-    assert as_commercial["rows"] == []
-    assert as_commercial["unread"] == 0
+    # КД получил заявку на согласование, но не копию результата.
+    assert [row["action"] for row in as_commercial["rows"]] == ["sales_plan.submitted"]
+    assert as_commercial["rows"][0]["notification_kind"] == "action"
+    assert as_commercial["action_unread"] == 1
 
     login("executive")
     as_executive = client.get("/api/v1/messages").json()
-    actions = [row["action"] for row in as_executive["rows"]]
-    assert actions == ["sales_plan.approved", "sales_plan.items_changed"]
-    assert as_executive["unread"] == 2
-    assert as_executive["rows"][0]["level"] == "critical"
-    assert "Менеджер по продажам" in as_executive["rows"][0]["summary"]
-    assert client.get("/api/v1/messages/count").json() == {"unread": 2}
+    assert as_executive["rows"] == []
+    assert as_executive["unread"] == 0
+    assert as_executive["action_unread"] == 0
+
+    login("sales")
+    as_manager = client.get("/api/v1/messages").json()
+    assert [row["action"] for row in as_manager["rows"]] == ["sales_plan.approved"]
+    assert as_manager["rows"][0]["notification_kind"] == "change"
+    assert "Менеджер по продажам" in as_manager["rows"][0]["summary"]
+    assert as_manager["unread"] == 1
+    assert as_manager["action_unread"] == 0
+    assert as_manager["unread_counts"] == {"action": 0, "change": 1, "info": 0}
+    assert as_manager["total"] == 1
 
 
 def test_messages_can_be_marked_read(
     client: TestClient, login, catalog: dict[str, Any], db_session: Session
 ) -> None:
     _approve_plan(client, login, catalog, db_session)
-    login("executive")
+    login("sales")
     rows = client.get("/api/v1/messages").json()["rows"]
     assert rows and rows[0]["read"] is False
+    assert rows[0]["seq"] > 0
 
     marked = client.post("/api/v1/messages/read", json={"ids": [row["id"] for row in rows]})
     assert marked.status_code == 200, marked.text
-    assert marked.json() == {"unread": 0}
+    assert marked.json() == {"unread": 0, "action_unread": 0}
     assert client.get("/api/v1/messages?unread=1").json()["rows"] == []
 
-    _approve_second_event(client, login, catalog, db_session)
-    login("executive")
-    assert client.get("/api/v1/messages/count").json() == {"unread": 1}
-    assert client.post("/api/v1/messages/read-all").json() == {"unread": 0}
-
-
-def _approve_second_event(
-    client: TestClient, login, catalog: dict[str, Any], db_session: Session
-) -> None:
-    """Ещё одно критическое событие: правка номенклатуры."""
     login("commercial")
-    updated = client.patch(
-        f"/api/v1/products/{catalog['fin'].id}", json={"name": "Смесь ореховая 2"}
+    start = date.today().isoformat()
+    created = client.post(
+        "/api/v1/tasks",
+        json={
+            "title": "Второе уведомление",
+            "start_date": start,
+            "due_date": start,
+            "assignee_id": str(_user(db_session, "sales").id),
+        },
     )
-    assert updated.status_code == 200, updated.text
+    assert created.status_code == 201, created.text
+
+    login("sales")
+    assert client.get("/api/v1/messages/count").json() == {"unread": 1, "action_unread": 1}
+    assert client.post("/api/v1/messages/read-all").json() == {"unread": 0, "action_unread": 0}
 
 
 def test_month_close_and_decision_are_logged(
@@ -147,8 +159,23 @@ def test_journal_shows_own_actions_and_everything_for_executive(
     assert client.delete(f"/api/v1/sales-plans/{created.json()['id']}").status_code == 204
 
     own = client.get("/api/v1/audit?limit=50").json()
-    assert [row["action"] for row in own] == ["sales_plan.deleted"]
+    own_actions = [row["action"] for row in own]
+    assert "sales_plan.deleted" in own_actions
+    assert "sales_plan.submitted" in own_actions
+    assert all(
+        action in {"sales_plan.submitted", "sales_plan.approved", "sales_plan.deleted"}
+        for action in own_actions
+    )
     assert own[0]["actor_name"] == "Менеджер по продажам (демо)"
+
+    # Чужой черновик: его видит ЭД, но менеджер sales — нет.
+    login("commercial")
+    foreign = client.post(
+        "/api/v1/sales-plans",
+        json={"year": 2027, "manager_id": str(_user(db_session, "sales2").id)},
+    )
+    assert foreign.status_code == 201, foreign.text
+    assert client.delete(f"/api/v1/sales-plans/{foreign.json()['id']}").status_code == 204
 
     login("executive")
     everything = client.get("/api/v1/audit?limit=50").json()
@@ -168,14 +195,16 @@ def test_failed_login_is_logged(client: TestClient, login, db_session: Session) 
 
     login("executive")
     messages = client.get("/api/v1/messages").json()["rows"]
-    assert any(row["action"] == "auth.login_failed" for row in messages)
+    assert all(row["action"] != "auth.login_failed" for row in messages)
+    journal = client.get("/api/v1/audit", params={"q": "Неудачная попытка входа"}).json()
+    assert any(row["action"] == "auth.login_failed" for row in journal)
 
 
 def test_event_links_to_object(
     client: TestClient, login, catalog: dict[str, Any], db_session: Session
 ) -> None:
     _approve_plan(client, login, catalog, db_session)
-    login("executive")
+    login("sales")
     rows = client.get("/api/v1/messages").json()["rows"]
     plan_link = next(row for row in rows if row["action"] == "sales_plan.approved")["link"]
     assert plan_link.startswith("#/sales-plan/2026/")
@@ -304,3 +333,147 @@ def test_cleanup_cannot_be_limited_to_own_journal(
     login("commercial")
     response = client.post("/api/v1/audit/cleanup", json={"year": 2025})
     assert response.status_code == 403
+
+
+def test_draft_autosaves_are_not_events(
+    client: TestClient, login, catalog: dict[str, Any], db_session: Session
+) -> None:
+    """Сохранение черновика — рабочий шум, а не строка журнала и не уведомление."""
+    login("commercial")
+    created = client.post(
+        "/api/v1/sales-plans",
+        json={"year": 2027, "manager_id": str(_user(db_session, "sales").id)},
+    )
+    assert created.status_code == 201, created.text
+    plan_id = created.json()["id"]
+    month = editable_months(2027)[-1]
+    for quantity in ("10", "20", "30"):
+        saved = client.put(
+            f"/api/v1/sales-plans/{plan_id}/items",
+            json={
+                "items": [
+                    {
+                        "client_id": str(catalog["customer"].id),
+                        "product_id": str(catalog["fin"].id),
+                        "month": month,
+                        "quantity": quantity,
+                    }
+                ]
+            },
+        )
+        assert saved.status_code == 200, saved.text
+
+    events = (
+        db_session.execute(
+            select(AuditEvent).where(AuditEvent.action == "sales_plan.items_changed")
+        )
+        .scalars()
+        .all()
+    )
+    assert events == []
+    login("executive")
+    assert client.get("/api/v1/messages").json()["rows"] == []
+
+
+def test_editing_approved_plan_logs_once_and_does_not_notify(
+    client: TestClient, login, catalog: dict[str, Any], db_session: Session
+) -> None:
+    plan_id = _approve_plan(client, login, catalog, db_session)
+    month = editable_months(2026)[-1]
+    login("commercial")
+    for quantity in ("101", "102"):
+        saved = client.put(
+            f"/api/v1/sales-plans/{plan_id}/items",
+            json={
+                "items": [
+                    {
+                        "client_id": str(catalog["customer"].id),
+                        "product_id": str(catalog["fin"].id),
+                        "month": month,
+                        "quantity": quantity,
+                    }
+                ]
+            },
+        )
+        assert saved.status_code == 200, saved.text
+
+    events = (
+        db_session.execute(
+            select(AuditEvent).where(AuditEvent.action == "sales_plan.items_changed")
+        )
+        .scalars()
+        .all()
+    )
+    assert len(events) == 1
+    assert events[0].is_message is False
+    login("sales")
+    messages = client.get("/api/v1/messages").json()["rows"]
+    assert all(row["action"] != "sales_plan.items_changed" for row in messages)
+
+
+def test_notification_kinds_and_counts(
+    client: TestClient, login, catalog: dict[str, Any], db_session: Session
+) -> None:
+    _approve_plan(client, login, catalog, db_session)
+
+    login("commercial")
+    data = client.get("/api/v1/messages").json()
+    assert [row["action"] for row in data["rows"]] == ["sales_plan.submitted"]
+    assert data["rows"][0]["notification_kind"] == "action"
+    assert data["counts"] == {"action": 1, "change": 0, "info": 0}
+    assert data["unread_counts"] == {"action": 1, "change": 0, "info": 0}
+    action_rows = client.get("/api/v1/messages", params={"kind": "action"}).json()
+    assert action_rows["total"] == 1
+    assert len(action_rows["rows"]) == 1
+    assert client.get("/api/v1/messages", params={"kind": "change"}).json()["rows"] == []
+
+    login("sales")
+    data = client.get("/api/v1/messages").json()
+    assert [row["action"] for row in data["rows"]] == ["sales_plan.approved"]
+    assert data["rows"][0]["notification_kind"] == "change"
+    assert data["counts"] == {"action": 0, "change": 1, "info": 0}
+    assert data["action_unread"] == 0
+    updates = client.get("/api/v1/messages", params={"kind": "updates"}).json()
+    assert updates["total"] == 1
+    assert len(updates["rows"]) == 1
+    assert client.get("/api/v1/messages", params={"kind": "action"}).json()["rows"] == []
+
+
+def test_failed_login_burst_notifies_admin_and_ed(client: TestClient, login) -> None:
+    for _ in range(5):
+        response = client.post(
+            "/api/v1/auth/login", json={"login": "commercial", "password": "не тот"}
+        )
+        assert response.status_code == 401, response.text
+
+    login("executive")
+    executive_rows = client.get("/api/v1/messages").json()["rows"]
+    assert any(row["action"] == "auth.failures_burst" for row in executive_rows)
+    assert all(row["action"] != "auth.login_failed" for row in executive_rows)
+
+    login("admin")
+    admin_rows = client.get("/api/v1/messages").json()["rows"]
+    assert any(row["action"] == "auth.failures_burst" for row in admin_rows)
+
+
+def test_journal_search_level_and_seq_cursor(
+    client: TestClient, login, catalog: dict[str, Any], db_session: Session
+) -> None:
+    _approve_plan(client, login, catalog, db_session)
+    login("commercial")
+    changed = client.patch(
+        f"/api/v1/products/{catalog['fin'].id}", json={"name": "Смесь ореховая 2"}
+    )
+    assert changed.status_code == 200, changed.text
+    login("executive")
+    first = client.get("/api/v1/audit", params={"limit": 2}).json()
+    assert len(first) == 2
+    rest = client.get("/api/v1/audit", params={"limit": 100, "before_seq": first[-1]["seq"]}).json()
+    assert rest
+    assert all(row["seq"] < first[-1]["seq"] for row in rest)
+
+    found = client.get("/api/v1/audit", params={"q": "утверждён"}).json()
+    assert any(row["action"] == "sales_plan.approved" for row in found)
+    critical = client.get("/api/v1/audit", params={"level": "critical"}).json()
+    assert critical
+    assert all(row["level"] == "critical" for row in critical)

@@ -228,6 +228,16 @@ def update_user(
             entity_label=user.full_name,
             payload={"login": user.login, "changes": changes},
         )
+        if {"role", "is_active", "is_manager"} & changes.keys():
+            audit_service.record(
+                db,
+                actor=admin,
+                action="user.privileges_changed",
+                summary=f"Изменены права или доступ сотрудника {user.full_name}",
+                entity_id=user.id,
+                entity_label=user.full_name,
+                payload={"login": user.login, "changes": changes},
+            )
     db.commit()
     return user
 

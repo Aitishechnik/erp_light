@@ -1859,9 +1859,14 @@ export function fetchBatch(id: string): Promise<Batch> {
   return request<Batch>(`/api/v1/batches/${id}`)
 }
 
-/** Служебное сообщение или строка журнала действий. */
+/** Тип уведомления для получателя. */
+export type NotificationKind = 'action' | 'change' | 'info'
+
+/** Сообщение или строка журнала действий. */
 export type AuditEvent = {
   id: string
+  /** Порядковый номер для курсорной загрузки. */
+  seq?: number
   created_at: string
   action: string
   action_title: string
@@ -1876,35 +1881,57 @@ export type AuditEvent = {
   month: number | null
   read: boolean
   link: string | null
+  notification_kind?: NotificationKind | null
 }
 
-export type Messages = { rows: AuditEvent[]; unread: number; total: number }
+export type NotificationCounts = { action: number; change: number; info: number }
 
-/** Служебные сообщения текущего пользователя, свежие сверху. */
-export function fetchMessages(params?: { unread?: boolean; limit?: number }): Promise<Messages> {
+export type Messages = {
+  rows: AuditEvent[]
+  unread: number
+  total: number
+  action_unread?: number
+  counts?: Partial<NotificationCounts>
+  unread_counts?: Partial<NotificationCounts>
+}
+
+/** Вкладки инбокса: решения, изменения (change + info) или все. */
+export type MessageFilter = 'action' | 'updates' | 'all'
+
+/** Уведомления текущего пользователя, свежие сверху. */
+export function fetchMessages(params?: {
+  unread?: boolean
+  limit?: number
+  beforeSeq?: number
+  kind?: MessageFilter
+}): Promise<Messages> {
   const query = new URLSearchParams()
   if (params?.unread) query.set('unread', '1')
   if (params?.limit) query.set('limit', String(params.limit))
+  if (params?.beforeSeq) query.set('before_seq', String(params.beforeSeq))
+  if (params?.kind && params.kind !== 'all') query.set('kind', params.kind)
   const suffix = query.toString() ? `?${query.toString()}` : ''
   return request<Messages>(`/api/v1/messages${suffix}`)
 }
 
-/** Счётчик непрочитанных для колокольчика. */
-export function fetchUnreadCount(): Promise<{ unread: number }> {
-  return request<{ unread: number }>('/api/v1/messages/count')
+/** Счётчики непрочитанных; action_unread — бейдж колокольчика. */
+export function fetchUnreadCount(): Promise<{ unread: number; action_unread?: number }> {
+  return request<{ unread: number; action_unread?: number }>('/api/v1/messages/count')
 }
 
+export type Unread = { unread: number; action_unread?: number }
+
 /** Отметить выбранные сообщения прочитанными. */
-export function markMessagesRead(ids: string[]): Promise<{ unread: number }> {
-  return request<{ unread: number }>('/api/v1/messages/read', {
+export function markMessagesRead(ids: string[]): Promise<Unread> {
+  return request<Unread>('/api/v1/messages/read', {
     method: 'POST',
     body: JSON.stringify({ ids }),
   })
 }
 
 /** Отметить все сообщения прочитанными. */
-export function markAllMessagesRead(): Promise<{ unread: number }> {
-  return request<{ unread: number }>('/api/v1/messages/read-all', { method: 'POST' })
+export function markAllMessagesRead(): Promise<Unread> {
+  return request<Unread>('/api/v1/messages/read-all', { method: 'POST' })
 }
 
 /** Что можно почистить: прошлый год, начиная с марта. */
@@ -1921,10 +1948,19 @@ export function cleanupJournal(year: number): Promise<{ deleted: number }> {
 }
 
 /** Журнал действий: директор видит всё, остальные — свои действия. */
-export function fetchJournal(params?: { limit?: number; action?: string }): Promise<AuditEvent[]> {
+export function fetchJournal(params?: {
+  limit?: number
+  action?: string
+  beforeSeq?: number
+  q?: string
+  level?: 'info' | 'critical'
+}): Promise<AuditEvent[]> {
   const query = new URLSearchParams()
   if (params?.limit) query.set('limit', String(params.limit))
   if (params?.action) query.set('action', params.action)
+  if (params?.beforeSeq) query.set('before_seq', String(params.beforeSeq))
+  if (params?.q?.trim()) query.set('q', params.q.trim())
+  if (params?.level) query.set('level', params.level)
   const suffix = query.toString() ? `?${query.toString()}` : ''
   return request<AuditEvent[]>(`/api/v1/audit${suffix}`)
 }

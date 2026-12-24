@@ -1015,37 +1015,13 @@ def update_items(
             stored.delivery_days = delivery_days
         stored.notes = item.notes
 
-    created_templates = templates.create_initial_templates(
+    templates.create_initial_templates(
         db,
         user,
         plan,
         {item.sales_product_id for item, _days, _stored in prepared},
     )
-    for sales_product_id in created_templates:
-        template_product = db.get(Product, sales_product_id)
-        template_name = template_product.name if template_product else str(sales_product_id)
-        audit_service.record(
-            db,
-            actor=user,
-            action="purchase_plan.template_created",
-            summary=f"Шаблон разложения «{template_name}» создан, версия 1",
-            entity_id=sales_product_id,
-            entity_label="Шаблон разложения сырья",
-            payload={"version": 1, "plan_year": plan.year},
-            year=plan.year,
-        )
-
     plan.updated_at = _now()
-    audit_service.record(
-        db,
-        actor=user,
-        action="purchase_plan.items_changed",
-        summary=f"План закупок на {plan.year} год сохранён, строк {len(items)}",
-        entity_id=plan.id,
-        entity_label=f"План закупок, {plan.year}",
-        payload={"stroki": len(items)},
-        year=plan.year,
-    )
     db.commit()
     return _serialize(db, _require(db, plan_id))
 
@@ -1183,6 +1159,15 @@ def submit(db: Session, user: User, plan_id: uuid.UUID) -> PurchasePlanOut:
     plan.status = "on_review"
     plan.revision_requested_at = None
     plan.revision_requested_by_id = None
+    audit_service.record(
+        db,
+        actor=user,
+        action="purchase_plan.submitted",
+        summary=f"План закупок на {plan.year} год отправлен на утверждение",
+        entity_id=plan.id,
+        entity_label=f"План закупок, {plan.year}",
+        year=plan.year,
+    )
     db.commit()
     return _serialize(db, _require(db, plan_id))
 
@@ -1229,6 +1214,20 @@ def reject(db: Session, user: User, plan_id: uuid.UUID, reason: str) -> Purchase
     plan.revision_requested_by_id = None
     if reason:
         plan.notes = _append_note(plan.notes, f"Возврат на доработку: {reason}")
+    reason_text = (reason or "").strip()
+    summary = f"План закупок на {plan.year} год возвращён на доработку"
+    if reason_text:
+        summary = f"{summary}. Причина: {reason_text}"
+    audit_service.record(
+        db,
+        actor=user,
+        action="purchase_plan.rejected",
+        summary=summary,
+        entity_id=plan.id,
+        entity_label=f"План закупок, {plan.year}",
+        payload={"reason": reason_text or None},
+        year=plan.year,
+    )
     db.commit()
     return _serialize(db, _require(db, plan_id))
 
@@ -1310,6 +1309,20 @@ def request_revision(db: Session, user: User, plan_id: uuid.UUID, reason: str) -
     plan.revision_requested_by_id = user.id
     if reason:
         plan.notes = _append_note(plan.notes, f"Запрошен пересмотр: {reason}")
+    reason_text = (reason or "").strip()
+    summary = f"Запрошен пересмотр плана закупок на {plan.year} год"
+    if reason_text:
+        summary = f"{summary}: {reason_text}"
+    audit_service.record(
+        db,
+        actor=user,
+        action="purchase_plan.revision_requested",
+        summary=summary,
+        entity_id=plan.id,
+        entity_label=f"План закупок, {plan.year}",
+        payload={"reason": reason_text or None},
+        year=plan.year,
+    )
     db.commit()
     return _serialize(db, _require(db, plan_id))
 

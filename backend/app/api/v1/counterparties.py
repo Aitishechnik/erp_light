@@ -123,11 +123,13 @@ def create_counterparty(payload: CounterpartyIn, user: Writer, db: DbSession) ->
 def update_counterparty(
     counterparty_id: uuid.UUID, payload: CounterpartyUpdate, user: Writer, db: DbSession
 ) -> CounterpartyOut:
+    before = service.get_counterparty(db, counterparty_id)
+    before_manager_id = before.manager_id
     try:
         row = service.update_counterparty(db, counterparty_id, payload)
     except DirectoryError as exc:
         raise _fail(exc) from exc
-    changed = sorted(payload.model_dump(exclude_none=True))
+    changed = sorted(payload.model_dump(exclude_unset=True))
     titles = ", ".join(FIELD_TITLES.get(field, field) for field in changed) or "поля"
     audit_service.record(
         db,
@@ -138,6 +140,29 @@ def update_counterparty(
         entity_label=row.name,
         payload={"fields": changed},
     )
+    if "manager_id" in payload.model_fields_set and row.manager_id != before_manager_id:
+        old_manager = db.get(User, before_manager_id) if before_manager_id else None
+        new_manager = db.get(User, row.manager_id) if row.manager_id else None
+        old_name = old_manager.full_name if old_manager else "не закреплён"
+        new_name = new_manager.full_name if new_manager else "не закреплён"
+        audience: list[str] = []
+        if before_manager_id is not None:
+            audience.append(audit_service.user_marker(before_manager_id))
+        if row.manager_id is not None:
+            audience.append(audit_service.user_marker(row.manager_id))
+        audit_service.record(
+            db,
+            actor=user,
+            action="counterparty.manager_changed",
+            summary=f"Клиент «{row.name}»: менеджер {old_name} → {new_name}",
+            entity_id=row.id,
+            entity_label=row.name,
+            payload={
+                "old_manager_id": str(before_manager_id) if before_manager_id else None,
+                "new_manager_id": str(row.manager_id) if row.manager_id else None,
+            },
+            audience=audience,
+        )
     db.commit()
     return _out(row)
 

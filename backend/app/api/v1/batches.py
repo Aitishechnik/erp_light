@@ -202,6 +202,16 @@ def delete_customs(batch_id: uuid.UUID, user: Director, db: DbSession) -> BatchO
         raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
     if batch is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Поступление не найдено")
+    audit_service.record(
+        db,
+        actor=user,
+        action="batch.customs_cancelled",
+        summary=f"Отменена растаможка поступления {batch.batch_number}",
+        entity_id=batch.id,
+        entity_label=batch.batch_number,
+        payload={"year": batch.batch_date.year, "month": batch.batch_date.month},
+    )
+    db.commit()
     return _out(db, batch)
 
 

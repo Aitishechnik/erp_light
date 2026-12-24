@@ -92,11 +92,13 @@ def test_clean_create_all_then_all_migrations_is_idempotent() -> None:
             with engine.begin() as conn:
                 done = apply_pending(conn)
             assert done == sorted(path.name for path in MIGRATIONS_DIR.glob("*.sql"))
-            assert done[-4:] == [
+            assert done[-6:] == [
                 "009_data_checks.sql",
                 "010_fix_audit_followup.sql",
                 "011_purchase_plan_templates.sql",
                 "012_task_priorities.sql",
+                "013_notification_model.sql",
+                "014_archive_legacy_role_messages.sql",
             ]
             with engine.begin() as conn:
                 assert apply_pending(conn) == []
@@ -113,7 +115,7 @@ def test_clean_create_all_then_all_migrations_is_idempotent() -> None:
                         """
                     )
                 ).one()
-            assert (check_count, valid_count) == (56, 56)
+            assert (check_count, valid_count) == (57, 57)
         finally:
             engine.dispose()
 
@@ -284,6 +286,7 @@ def test_010_repairs_legacy_partial_schema_validates_and_is_idempotent() -> None
                             'purchase_plan_template_versions',
                             'purchase_plan_template_items'
                           )
+                          AND con.conname <> 'ck_audit_events_notification_kind_valid'
                         """
                     )
                 ).all()
@@ -304,9 +307,9 @@ def test_010_repairs_legacy_partial_schema_validates_and_is_idempotent() -> None
                         """
                     )
                 ).one()
-                # Три CHECK новых таблиц шаблонов остались валидными: этот
-                # сценарий симулирует частичную схему до появления 011.
-                assert tuple(before) == (55, 3)
+                # Три CHECK новых таблиц шаблонов и CHECK уведомлений остались
+                # валидными: 009 их не пересоздаёт.
+                assert tuple(before) == (56, 4)
                 # create_all дал этим четырём CHECK hash-суффикс SQLAlchemy;
                 # 009 приводит их к каноническому имени PG (как в живой БД).
                 canonical_checks = [
@@ -378,7 +381,7 @@ def test_010_repairs_legacy_partial_schema_validates_and_is_idempotent() -> None
                         """
                     )
                 ).one()
-                assert (total, valid) == (56, 56)
+                assert (total, valid) == (57, 57)
                 for table_name, canonical_name in canonical_checks:
                     names = set(
                         conn.execute(

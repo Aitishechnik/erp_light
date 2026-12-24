@@ -1782,6 +1782,7 @@ const EXECUTIVE = {
 
 const AUDIT_EVENT = {
   id: 'ev-1',
+  seq: 1,
   created_at: '2026-10-27T10:00:00Z',
   action: 'sales_plan.approved',
   action_title: 'План продаж утверждён',
@@ -1795,112 +1796,111 @@ const AUDIT_EVENT = {
   year: 2026,
   month: null,
   read: false,
+  link: '#/sales-plan/2026/plan-1',
+  notification_kind: 'action',
 }
 
-test('колокольчик приносит директору служебные сообщения и открывает журнал', async ({ page }) => {
+const ACTION_NOTIFICATIONS = {
+  rows: [AUDIT_EVENT],
+  unread: 1,
+  total: 1,
+  action_unread: 1,
+  counts: { action: 1, change: 0, info: 0 },
+  unread_counts: { action: 1, change: 0, info: 0 },
+}
+
+test('колокольчик показывает решения и ведёт на страницу «Уведомления»', async ({ page }) => {
   await mockSession(page, EXECUTIVE)
   await page.route('**/api/v1/stock', (route) => route.fulfill({ json: [] }))
-  await page.route('**/api/v1/messages**', (route) =>
-    route.fulfill({ json: { rows: [AUDIT_EVENT], unread: 1, total: 1 } }),
-  )
-  await page.route('**/api/v1/messages/count', (route) => route.fulfill({ json: { unread: 1 } }))
-  await page.route('**/api/v1/audit**', (route) => route.fulfill({ json: [AUDIT_EVENT] }))
-  await page.route('**/api/v1/messages/read-all', (route) => route.fulfill({ json: { unread: 0 } }))
-
-  await page.goto('/')
-  await expect(page.getByTestId('bell-badge')).toHaveText('1')
-
-  await page.getByLabel(/Служебные сообщения, непрочитанных: 1/).click()
-  await expect(page.getByTestId('bell-list')).toContainText('План продаж на 2026 год утверждён')
-
-  await page.getByRole('button', { name: 'Весь журнал' }).click()
-  await expect(page.getByTestId('audit-table')).toContainText('План продаж утверждён')
-  await expect(page.getByTestId('messages-unread')).toContainText('Непрочитанных: 1')
-})
-
-test('прочтение одного сообщения уменьшает счётчик на единицу', async ({ page }) => {
-  let unread = 2
-  const rows = [
-    { ...AUDIT_EVENT, link: null },
-    {
-      ...AUDIT_EVENT,
-      id: 'ev-2',
-      summary: 'Изменена номенклатура SKU-1 · Товар 1',
-      action: 'product.updated',
-      action_title: 'Изменена номенклатура',
-      read: true,
-      link: null,
-    },
-  ]
-
-  await mockSession(page, EXECUTIVE)
-  await page.route('**/api/v1/stock', (route) => route.fulfill({ json: [] }))
-  await page.route('**/api/v1/messages**', (route) =>
-    route.fulfill({ json: { rows, unread, total: 2 } }),
-  )
-  await page.route('**/api/v1/messages/count', (route) => route.fulfill({ json: { unread } }))
-  await page.route('**/api/v1/messages/read', (route) => {
-    unread = 1
-    return route.fulfill({ json: { unread } })
+  await page.route('**/api/v1/messages**', (route) => {
+    const path = new URL(route.request().url()).pathname
+    if (path.endsWith('/count')) return route.fulfill({ json: { unread: 1, action_unread: 1 } })
+    if (path.endsWith('/read-all')) {
+      return route.fulfill({ json: { unread: 0, action_unread: 0 } })
+    }
+    return route.fulfill({ json: ACTION_NOTIFICATIONS })
   })
 
   await page.goto('/')
-  await expect(page.getByTestId('bell-badge')).toHaveText('2')
-  await page.getByLabel(/Служебные сообщения, непрочитанных: 2/).click()
-  await expect(page.getByTestId('bell-row-ev-1')).toHaveAttribute('role', 'button')
-
-  await page.getByTestId('bell-row-ev-1').click()
-
   await expect(page.getByTestId('bell-badge')).toHaveText('1')
-  // Прочитанное сообщение остаётся в панели с пометкой: история не исчезает.
-  await expect(page.getByTestId('bell-row-ev-1')).toHaveClass(/read/)
+
+  await page.getByLabel('Уведомления, требуют действия: 1').click()
+  await expect(page.getByTestId('bell-list')).toContainText('План продаж на 2026 год утверждён')
+
+  await page.getByRole('button', { name: 'Все уведомления →' }).click()
+  await expect(page.getByRole('heading', { level: 1, name: 'Уведомления' })).toBeVisible()
+  await expect(page.getByTestId('notice-row-ev-1')).toContainText('План продаж утверждён')
+  await expect(page.getByRole('heading', { name: 'План продаж утверждён' })).toBeVisible()
+})
+
+test('прочтение сообщения на странице уменьшает бейдж колокольчика', async ({ page }) => {
+  let read = false
+
+  await mockSession(page, EXECUTIVE)
+  await page.route('**/api/v1/stock', (route) => route.fulfill({ json: [] }))
+  await page.route('**/api/v1/messages**', (route) => {
+    const path = new URL(route.request().url()).pathname
+    if (path.endsWith('/count')) return route.fulfill({ json: { unread: 1, action_unread: 1 } })
+    if (path.endsWith('/read')) {
+      read = true
+      return route.fulfill({ json: { unread: 0, action_unread: 0 } })
+    }
+    return route.fulfill({
+      json: {
+        ...ACTION_NOTIFICATIONS,
+        rows: [{ ...AUDIT_EVENT, read }],
+        unread: read ? 0 : 1,
+        action_unread: read ? 0 : 1,
+        unread_counts: read
+          ? { action: 0, change: 0, info: 0 }
+          : ACTION_NOTIFICATIONS.unread_counts,
+      },
+    })
+  })
+
+  await page.goto('/')
+  await expect(page.getByTestId('bell-badge')).toHaveText('1')
+  await page.getByLabel('Уведомления, требуют действия: 1').click()
+  await page.getByRole('button', { name: 'Все уведомления →' }).click()
+  await expect(page.getByRole('button', { name: 'Отметить прочитанным' })).toBeVisible()
+  await page.getByRole('button', { name: 'Отметить прочитанным' }).click()
+
+  await expect(page.getByTestId('bell-badge')).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Отметить прочитанным' })).toHaveCount(0)
 })
 
 test('ссылка из журнала открывает объект и подсвечивает строку', async ({ page }) => {
   await mockSession(page, EXECUTIVE)
   await page.route('**/api/v1/stock', (route) => route.fulfill({ json: [] }))
   await page.route('**/api/v1/products**', (route) => route.fulfill({ json: PRODUCTS }))
-  await page.route('**/api/v1/audit/cleanup', (route) => route.fulfill({ json: null }))
-  await page.route('**/api/v1/messages**', (route) =>
-    route.fulfill({
-      json: {
-        rows: [
-          {
-            ...AUDIT_EVENT,
-            action: 'product.updated',
-            action_title: 'Изменена номенклатура',
-            entity_kind: 'product',
-            entity_id: 'p-1',
-            entity_label: 'SKU-1 · Товар 1',
-            summary: 'Изменена номенклатура SKU-1 · Товар 1',
-            link: '#/nomenclature/p-1',
-          },
-        ],
-        unread: 0,
-        total: 1,
-      },
-    }),
+  await page.route('**/api/v1/messages/count', (route) =>
+    route.fulfill({ json: { unread: 0, action_unread: 0 } }),
   )
-  await page.route('**/api/v1/messages/count', (route) => route.fulfill({ json: { unread: 0 } }))
-  await page.route('**/api/v1/audit**', (route) =>
-    route.fulfill({
+  await page.route('**/api/v1/audit**', (route) => {
+    const path = new URL(route.request().url()).pathname
+    if (path.endsWith('/cleanup')) return route.fulfill({ json: null })
+    return route.fulfill({
       json: [
         {
           ...AUDIT_EVENT,
           action: 'product.updated',
+          action_title: 'Изменена номенклатура',
           entity_kind: 'product',
           entity_id: 'p-1',
+          entity_label: 'SKU-1 · Товар 1',
           summary: 'Изменена номенклатура SKU-1 · Товар 1',
           link: '#/nomenclature/p-1',
+          notification_kind: null,
         },
       ],
-    }),
-  )
+    })
+  })
 
   await page.goto('/')
   await page.getByRole('button', { name: 'Администрирование', exact: true }).click()
-  await page.getByRole('button', { name: 'Служебные сообщения', exact: true }).click()
+  await page.getByRole('button', { name: 'Журнал действий', exact: true }).click()
 
+  await expect(page.getByTestId('journal-table')).toBeVisible()
   await page.getByRole('link', { name: /Изменена номенклатура SKU-1/ }).click()
   await expect(page).toHaveURL(/#\/nomenclature\/p-1/)
   await expect(page.getByRole('heading', { level: 1, name: 'Номенклатура' })).toBeVisible()
@@ -2132,6 +2132,7 @@ test('таск-трекер: коммерческий ставит задачу,
 
   const auditRow = (summary: string) => ({
     id: `ev-${summary.length}`,
+    seq: 1,
     created_at: '2026-11-01T10:00:00Z',
     action: 'task.report_added',
     action_title: 'Отчёт по задаче',
@@ -2146,13 +2147,26 @@ test('таск-трекер: коммерческий ставит задачу,
     month: null,
     read: false,
     link: '#/tasks/task-1',
+    notification_kind: 'change',
   })
-  await page.route('**/api/v1/messages/count', (route) => route.fulfill({ json: { unread: 1 } }))
-  await page.route('**/api/v1/messages**', (route) =>
-    route.fulfill({
-      json: { rows: [auditRow(messages[messages.length - 1]?.summary ?? '')], unread: 1, total: 1 },
-    }),
+  await page.route('**/api/v1/messages/count', (route) =>
+    route.fulfill({ json: { unread: 1, action_unread: 0 } }),
   )
+  await page.route('**/api/v1/messages**', (route) => {
+    if (new URL(route.request().url()).pathname.endsWith('/count')) {
+      return route.fulfill({ json: { unread: 1, action_unread: 0 } })
+    }
+    return route.fulfill({
+      json: {
+        rows: [auditRow(messages[messages.length - 1]?.summary ?? '')],
+        unread: 1,
+        total: 1,
+        action_unread: 0,
+        counts: { action: 0, change: 1, info: 0 },
+        unread_counts: { action: 0, change: 1, info: 0 },
+      },
+    })
+  })
 
   await page.goto('/')
 
@@ -2210,7 +2224,8 @@ test('таск-трекер: коммерческий ставит задачу,
   session = COMMERCIAL_USER
   await page.goto('/#/tasks/task-1')
   await page.reload()
-  await page.getByRole('button', { name: /Служебные сообщения/ }).click()
+  await page.locator('.notif-bell-button').click()
+  await page.getByRole('tab', { name: /Изменения/ }).click()
   await expect(page.getByText(/Задача выполнена — финальный отчёт/)).toBeVisible()
 })
 
@@ -2235,9 +2250,9 @@ test('меню сворачивается, а тёмная тема запоми
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark')
   await expect(page.getByRole('button', { name: 'Светлая тема' })).toBeVisible()
 
-  // Панель сообщений живёт в верхней панели и не обрезается меню.
-  await page.getByLabel(/Служебные сообщения/).click()
-  const panel = await page.locator('.bell-panel').boundingBox()
+  // Панель уведомлений живёт в верхней панели и не обрезается меню.
+  await page.getByLabel(/Уведомления, требуют действия:/).click()
+  const panel = await page.locator('.notif-drawer').boundingBox()
   const viewport = page.viewportSize()
   expect(panel).not.toBeNull()
   expect(viewport).not.toBeNull()

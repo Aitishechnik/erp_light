@@ -11,6 +11,7 @@ from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from app.models.audit import AuditEvent
+from app.models.auth import User
 from app.models.counterparties import Counterparty
 from app.models.domain import Batch, BatchItem, Product
 from app.models.planning import (
@@ -1446,8 +1447,10 @@ def test_close_signals_purchase_on_overperformance(
     assert len(events) == 1
     event = events[0]
     assert event.is_message is True
-    assert "purchase_director" in event.audience
-    assert "import_manager" in event.audience
+    purchase_id = db_session.execute(select(User.id).where(User.login == "purchase")).scalar_one()
+    import_id = db_session.execute(select(User.id).where(User.login == "import")).scalar_one()
+    assert f"user:{purchase_id}" in event.audience
+    assert f"user:{import_id}" in event.audience
     assert event.month == 1
     assert "Продажи за январь" in event.summary
     assert "добавка 75 кг" in event.summary
@@ -1529,8 +1532,10 @@ def test_underperformance_keeps_stock_and_tells_purchase(
     assert len(events) == 1
     event = events[0]
     assert event.is_message is True
-    assert "purchase_director" in event.audience
-    assert "import_manager" in event.audience
+    purchase_id = db_session.execute(select(User.id).where(User.login == "purchase")).scalar_one()
+    import_id = db_session.execute(select(User.id).where(User.login == "import")).scalar_one()
+    assert f"user:{purchase_id}" in event.audience
+    assert f"user:{import_id}" in event.audience
     assert "Продажи за январь" in event.summary
     assert "ниже плана" in event.summary
     # 20 единиц недобора × норма 1,5 = 30 кг остатка.

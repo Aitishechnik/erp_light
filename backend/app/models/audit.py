@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Any
 from sqlalchemy import (
     BigInteger,
     Boolean,
+    CheckConstraint,
     DateTime,
     ForeignKey,
     Identity,
@@ -48,6 +49,11 @@ class AuditEvent(Base):
         Index("ix_audit_events_action", "action"),
         Index("ix_audit_events_entity", "entity_kind", "entity_id"),
         Index("ix_audit_events_message", "is_message", "created_at"),
+        Index("ix_audit_events_message_kind", "is_message", "notification_kind"),
+        CheckConstraint(
+            "notification_kind IS NULL OR notification_kind IN ('action', 'change', 'info')",
+            name="notification_kind_valid",
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
@@ -72,7 +78,11 @@ class AuditEvent(Base):
     month: Mapped[int | None] = mapped_column(Integer, nullable=True)
     # Служебное сообщение: показываем в колокольчике (в журнале видно всегда).
     is_message: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, index=True)
-    # Кому адресовано: список ролей; ["all"] — всем.
+    # Что это для получателя: action — ждёт решения, change — объект изменился,
+    # info — редкий сигнал для сведения. У записи только журнала — NULL.
+    notification_kind: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    # Кому адресовано в момент события: обычно маркеры user:<id>; старые записи
+    # могут содержать роли или ["all"].
     audience: Mapped[list[str]] = mapped_column(JSONB, nullable=False, default=list)
 
     actor: Mapped[User | None] = relationship(lazy="joined")

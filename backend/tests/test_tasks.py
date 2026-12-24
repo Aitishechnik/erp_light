@@ -262,7 +262,7 @@ def test_assignee_gets_message_on_creation_and_cancel(client: TestClient, login:
     assert client.get(f"/api/v1/tasks/{task['id']}").json()["actions"]["can_report"] is False
 
 
-def test_interim_report_visible_to_creator(client: TestClient, login: Link) -> None:
+def test_interim_report_without_step_is_journal_only(client: TestClient, login: Link) -> None:
     task = new_task(client, login)
     login("sales")
     client.post(
@@ -271,7 +271,11 @@ def test_interim_report_visible_to_creator(client: TestClient, login: Link) -> N
     )
     login("commercial")
     rows = client.get("/api/v1/messages").json()["rows"]
-    assert any("Отчёт по задаче" in row["summary"] for row in rows)
+    assert all("Отчёт по задаче" not in row["summary"] for row in rows)
+    journal = client.get("/api/v1/audit", params={"limit": 100}).json()
+    assert any(
+        row["action"] == "task.report_added" and row["entity_id"] == task["id"] for row in journal
+    )
 
 
 def test_priority_change_notifies_assignee(client: TestClient, login: Link) -> None:

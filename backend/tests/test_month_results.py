@@ -426,6 +426,17 @@ def test_counterparty_manager_is_assigned(
     assert cleared.status_code == 200
     assert cleared.json()["manager_id"] is None
 
+    # Смена ответственного — персональное уведомление менеджеру, а не
+    # безмолвная правка справочника. Коммерческий директор — инициатор.
+    login("sales")
+    rows = client.get("/api/v1/messages").json()["rows"]
+    changed = [row for row in rows if row["action"] == "counterparty.manager_changed"]
+    assert len(changed) == 2
+    assert all(row["notification_kind"] == "change" for row in changed)
+    assert all(row["actor_name"] == "Коммерческий директор (демо)" for row in changed)
+    assert any("Менеджер по продажам (демо)" in row["summary"] for row in changed)
+    assert any("не закреплён" in row["summary"] for row in changed)
+
 
 def test_managers_list_for_any_role(client: TestClient, login) -> None:
     login("sales")

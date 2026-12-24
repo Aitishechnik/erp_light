@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AuditEvent, SessionUser } from './api'
 import { mockApi } from './apiMock'
-import { MessagesPage } from './MessagesPage'
+import { JournalPage } from './JournalPage'
 import { PERMISSIONS } from './testPermissions'
 
 const PURCHASE: SessionUser = {
@@ -12,7 +12,7 @@ const PURCHASE: SessionUser = {
   full_name: 'Пётр Закупщиков',
   role: 'purchase_director',
   role_title: 'Директор по закупкам',
-  permissions: PERMISSIONS['purchase_director'],
+  permissions: PERMISSIONS.purchase_director,
 }
 
 const EXECUTIVE: SessionUser = {
@@ -21,12 +21,13 @@ const EXECUTIVE: SessionUser = {
   full_name: 'Ольга Директорова',
   role: 'executive_director',
   role_title: 'Исполнительный директор',
-  permissions: PERMISSIONS['executive_director'],
+  permissions: PERMISSIONS.executive_director,
 }
 
 function event(overrides: Partial<AuditEvent> = {}): AuditEvent {
   return {
     id: 'ev-1',
+    seq: 12,
     created_at: '2026-10-27T10:00:00Z',
     action: 'month.closed',
     action_title: 'Месяц закрыт',
@@ -41,22 +42,20 @@ function event(overrides: Partial<AuditEvent> = {}): AuditEvent {
     month: 1,
     read: true,
     link: '#/month/2027/1',
+    notification_kind: null,
     ...overrides,
   }
 }
 
-describe('Журнал: ссылки и очистка', () => {
+describe('Журнал действий: отдельный экран', () => {
   afterEach(() => {
     vi.unstubAllGlobals()
     vi.restoreAllMocks()
   })
 
   it('событие с объектом — ссылка на место события', async () => {
-    mockApi({
-      '/api/v1/messages': { body: { rows: [event()], unread: 0, total: 1 } },
-      '/api/v1/audit': { body: [event()] },
-    })
-    render(<MessagesPage user={EXECUTIVE} />)
+    mockApi({ '/api/v1/audit': { body: [event()] } })
+    render(<JournalPage user={EXECUTIVE} />)
 
     const link = await screen.findByRole('link', { name: /Месяц 01.2027 закрыт/ })
     expect(link).toHaveAttribute('href', '#/month/2027/1')
@@ -64,47 +63,15 @@ describe('Журнал: ссылки и очистка', () => {
     expect(screen.queryByText('Коммерческий директор', { exact: true })).toBeNull()
   })
 
-  it('сообщение от чужого действия видно, даже если его нет в журнале', async () => {
-    mockApi({
-      '/api/v1/messages': {
-        body: {
-          rows: [
-            event({
-              id: 'ev-9',
-              action: 'purchase_plan.revision_needed',
-              action_title: 'Нужен пересмотр плана закупок',
-              summary: 'План продаж на 2027 год изменён: нужен пересмотр плана закупок',
-              link: '#/purchase-plan/2027',
-              read: false,
-            }),
-          ],
-          unread: 1,
-          total: 1,
-        },
-      },
-      '/api/v1/audit': { body: [] },
-    })
-    render(<MessagesPage user={PURCHASE} />)
-
-    expect(await screen.findByText(/План продаж на 2027 год изменён/)).toBeInTheDocument()
-  })
-
   it('событие без объекта остаётся текстом', async () => {
     mockApi({
-      '/api/v1/messages': {
-        body: {
-          rows: [event({ action: 'auth.login_failed', link: null, summary: 'Неудачный вход' })],
-          unread: 0,
-          total: 1,
-        },
-      },
       '/api/v1/audit': {
         body: [event({ action: 'auth.login_failed', link: null, summary: 'Неудачный вход' })],
       },
     })
-    render(<MessagesPage user={EXECUTIVE} />)
+    render(<JournalPage user={EXECUTIVE} />)
 
-    await screen.findByTestId('audit-table')
+    await screen.findByTestId('journal-table')
     expect(screen.queryByRole('link', { name: /Неудачный вход/ })).toBeNull()
     expect(screen.getByText('Неудачный вход')).toBeInTheDocument()
   })
@@ -115,7 +82,6 @@ describe('Журнал: ссылки и очистка', () => {
     mockApi({
       'POST /api/v1/audit/cleanup': { body: { deleted: 12 } },
       '/api/v1/audit/cleanup': { body: { year: 2025, events: 12 } },
-      '/api/v1/messages': { body: { rows: [], unread: 0, total: 0 } },
       '/api/v1/audit': { body: [event()] },
     })
     const originalFetch = globalThis.fetch
@@ -125,7 +91,7 @@ describe('Журнал: ссылки и очистка', () => {
     })
     vi.spyOn(window, 'confirm').mockReturnValue(true)
 
-    render(<MessagesPage user={EXECUTIVE} />)
+    render(<JournalPage user={EXECUTIVE} />)
 
     const box = await screen.findByTestId('cleanup-box')
     expect(box).toHaveTextContent('За 2025 год в журнале 12 записей')
@@ -142,34 +108,41 @@ describe('Журнал: ссылки и очистка', () => {
     })
   })
 
-  it('без права на журнал грузит только личные сообщения и не запрашивает журнал', async () => {
+  it('без права на журнал не запрашивает его и не смешивает с уведомлениями', async () => {
     const permissions = { ...PERMISSIONS.purchase_director }
     delete permissions.journal
     const noJournal: SessionUser = { ...PURCHASE, permissions }
-    mockApi({
-      '/api/v1/messages': {
-        body: {
-          rows: [
-            event({
-              id: 'ev-10',
-              action: 'purchase_plan.revision_needed',
-              action_title: 'Нужен пересмотр плана закупок',
-              summary: 'План продаж на 2027 год изменён: нужен пересмотр плана закупок',
-              link: '#/purchase-plan/2027',
-              read: false,
-            }),
-          ],
-          unread: 1,
-          total: 1,
-        },
-      },
-    })
-    render(<MessagesPage user={noJournal} />)
+    mockApi({})
+    render(<JournalPage user={noJournal} />)
 
-    expect(await screen.findByText(/План продаж на 2027 год изменён/)).toBeInTheDocument()
-    expect(screen.queryByRole('alert')).toBeNull()
+    expect(await screen.findByTestId('journal-empty')).toHaveTextContent(
+      'Журнал действий вам недоступен',
+    )
+    expect(screen.queryByTestId('journal-table')).toBeNull()
     const urls = vi.mocked(fetch).mock.calls.map(([url]) => String(url))
-    expect(urls.some((url) => url.includes('/api/v1/audit'))).toBe(false)
-    expect(urls.some((url) => url.includes('cleanup'))).toBe(false)
+    expect(urls.some((url) => url.includes('/api/v1/audit') || url.includes('/messages'))).toBe(
+      false,
+    )
+  })
+
+  it('поиск и уровень уходят на сервер, а не фильтруют только загруженную страницу', async () => {
+    const user = userEvent.setup()
+    mockApi({ '/api/v1/audit': { body: [event()] } })
+    render(<JournalPage user={EXECUTIVE} />)
+    await screen.findByTestId('journal-table')
+
+    await user.type(screen.getByLabelText('Поиск по журналу'), 'месяц')
+    await waitFor(() => {
+      const urls = vi.mocked(fetch).mock.calls.map(([url]) => String(url))
+      expect(urls.some((url) => url.includes('/api/v1/audit') && url.includes('q='))).toBe(true)
+    })
+
+    await user.selectOptions(screen.getByLabelText('Уровень события'), 'critical')
+    await waitFor(() => {
+      const urls = vi.mocked(fetch).mock.calls.map(([url]) => String(url))
+      expect(
+        urls.some((url) => url.includes('/api/v1/audit') && url.includes('level=critical')),
+      ).toBe(true)
+    })
   })
 })
