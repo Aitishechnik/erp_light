@@ -154,7 +154,6 @@ export function SalesPlanCorrectionHistory({
                   Создана {formatDate(row.created_at)}
                   {row.reviewed_by_name ? ` · утвердил: ${row.reviewed_by_name}` : ''}
                 </p>
-                <p className="hint saved">Изменения применены к плану.</p>
                 <CorrectionChangesTable
                   correction={row}
                   testId={`correction-history-table-${row.id}`}

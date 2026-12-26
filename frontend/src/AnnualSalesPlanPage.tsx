@@ -157,8 +157,10 @@ export function AnnualSalesPlanPage({ user, focus }: { user: SessionUser; focus?
       <header className="page-head">
         <h1>Годовой план отдела продаж</h1>
         <PageHelp>
-          Собирается из утверждённых планов всех менеджеров. Финально согласует генеральный
-          директор; любое изменение плана менеджера требует повторного согласования.
+          Собирается из утверждённых планов всех активных сотрудников, которые ведут клиентов.
+          Финально согласует исполнительный директор. Утверждение, изменение утверждённого плана
+          менеджера или корректировка после отправки годового плана снимают согласование — план
+          отдела нужно отправить и согласовать заново.
         </PageHelp>
         <div className="toolbar">
           <button
@@ -204,33 +206,13 @@ export function AnnualSalesPlanPage({ user, focus }: { user: SessionUser; focus?
         <span className={`badge status-${annual.is_stale ? 'revision' : annual.status}`}>
           {annual.status_title}
         </span>
-        {annual.submitted_by_name ? (
-          <span>
-            отправил: {annual.submitted_by_name}
-            {annual.submitted_at ? ` · ${annual.submitted_at.slice(0, 10)}` : ''}
-          </span>
-        ) : null}
-        {annual.approved_by_name ? (
-          <span>
-            утвердил: {annual.approved_by_name}
-            {annual.approved_at ? ` · ${annual.approved_at.slice(0, 10)}` : ''}
-          </span>
-        ) : null}
-        <span className="total">менеджеров: {annual.managers.length}</span>
       </div>
 
-      {annual.is_stale ? (
-        <p className="hint warn" data-testid="annual-stale">
-          Состав или данные утверждённых планов изменились — нужно повторное финальное согласование.
-        </p>
-      ) : null}
       {annual.missing_managers.length > 0 ? (
         <p className="hint warn" data-testid="annual-missing">
-          Нет утверждённого плана: {annual.missing_managers.join(', ')}. Отправить годовой план
-          нельзя, пока планы не утверждены у всех активных менеджеров.
+          Отправить нельзя: не у всех активных менеджеров есть утверждённый план.
         </p>
       ) : null}
-      {annual.notes ? <p className="hint">Примечания: {annual.notes}</p> : null}
 
       <div className="toolbar">
         {canSubmit ? (

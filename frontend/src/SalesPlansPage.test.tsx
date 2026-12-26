@@ -857,7 +857,7 @@ describe('SalesPlansPage', () => {
     expect(within(box).getByRole('button', { name: 'Сохранить' })).toBeInTheDocument()
   })
 
-  it('напоминает о повторном согласовании, пока годовой план не согласован', async () => {
+  it('не показывает напоминание о повторном согласовании в истории корректировок', async () => {
     const user = userEvent.setup()
     mockApi(
       routes({
@@ -878,12 +878,13 @@ describe('SalesPlansPage', () => {
     render(<SalesPlansPage user={MANAGER} />)
 
     await openHistory(user)
+    expect(await screen.findByTestId('correction-history-item-corr-1')).toBeInTheDocument()
     expect(
-      await screen.findByText(/Годовой план отдела нужно отправить на финальное согласование/),
-    ).toBeInTheDocument()
+      screen.queryByText(/Годовой план отдела нужно отправить на финальное согласование/),
+    ).not.toBeInTheDocument()
   })
 
-  it('не напоминает о согласовании, когда годовой план уже согласован заново', async () => {
+  it('не показывает служебное сообщение «Изменения применены к плану»', async () => {
     const user = userEvent.setup()
     mockApi(
       routes({
@@ -904,10 +905,8 @@ describe('SalesPlansPage', () => {
     render(<SalesPlansPage user={MANAGER} />)
 
     await openHistory(user)
-    expect(await screen.findByText(/Изменения применены к плану/)).toBeInTheDocument()
-    expect(
-      screen.queryByText(/Годовой план отдела нужно отправить на финальное согласование/),
-    ).not.toBeInTheDocument()
+    expect(await screen.findByTestId('correction-history-item-corr-1')).toBeInTheDocument()
+    expect(screen.queryByText(/Изменения применены к плану/)).not.toBeInTheDocument()
   })
 
   it('на утверждении показывает только изменённые строки', async () => {

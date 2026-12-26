@@ -1713,7 +1713,7 @@ test('месяц закрывается и показывает снимок', a
   await page.getByTestId('close-confirm').getByRole('button', { name: 'Закрыть месяц' }).click()
 
   await expect(page.getByTestId('month-state')).toContainText('месяц закрыт')
-  await expect(page.getByText(/Снимок зафиксирован/)).toBeVisible()
+  await expect(page.getByText(/Снимок зафиксирован/)).toHaveCount(0)
   await expect(page.getByRole('button', { name: 'Закрыть месяц' })).toHaveCount(0)
   await expect(page.getByRole('button', { name: 'Открыть заново' })).toBeVisible()
 
@@ -2516,8 +2516,9 @@ test('будущая позиция заводится по названию и 
   await page.getByRole('option', { name: /SKU-1/ }).click()
   page.once('dialog', (dialog) => dialog.accept())
   await panel.getByRole('button', { name: 'Привязать' }).click()
-  await expect(page.getByTestId('future-notice')).toContainText('заменена на «SKU-1')
-  await expect(page.getByTestId('future-notice')).toContainText('единица: л')
+  await expect(page.getByTestId('future-notice')).toContainText(
+    'Позиция «Сок яблочный» привязана к «SKU-1 · Товар 1»',
+  )
 })
 
 const SECOND_PRODUCT = {

@@ -5,8 +5,10 @@ from datetime import date
 from typing import Any
 
 from fastapi.testclient import TestClient
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.models.audit import AuditEvent
 from app.models.counterparties import Counterparty
 from app.models.domain import Product
 from app.models.planning import SalesPlanItem
@@ -163,6 +165,11 @@ def test_change_invalidates_gd_approval(
     assert annual.json()["status"] == "revision"
     assert annual.json()["is_stale"] is True
     assert annual.json()["status_title"] == "Требует повторного согласования"
+    invalidated = db_session.scalars(
+        select(AuditEvent).where(AuditEvent.action == "annual_plan.invalidated")
+    ).all()
+    assert invalidated
+    assert invalidated[-1].actor_role == "commercial_director"
 
     login("executive")
     assert client.post(f"/api/v1/annual-sales-plans/{YEAR}/approve").status_code == 409

@@ -376,7 +376,7 @@ def reopen(db: Session, user: User, year: int, reason: str) -> AnnualSalesPlanOu
     return get_annual(db, user, year)
 
 
-def invalidate(db: Session, year: int, reason: str) -> None:
+def invalidate(db: Session, year: int, reason: str, *, actor: User | None = None) -> None:
     """Снять утверждение после изменения любого плана менеджера.
 
     Вызывается после фиксации изменений плана; если годовой план не отправлен или
@@ -399,7 +399,7 @@ def invalidate(db: Session, year: int, reason: str) -> None:
     )
     audit_service.record(
         db,
-        actor=None,
+        actor=actor,
         action="annual_plan.invalidated",
         summary=f"Согласование годового плана на {year} год снято: {reason}",
         entity_id=approval.id,

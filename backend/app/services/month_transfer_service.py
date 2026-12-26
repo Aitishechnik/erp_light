@@ -293,14 +293,23 @@ def transfer_drafts(db: Session, user: User, year: int, month: int) -> TransferR
             .scalars()
             .all()
         )
+    created_text = ", ".join(
+        f"{row.manager_name} — строк {row.lines}, {row.quantity} ед." for row in result.created
+    )
+    skipped_text = "; ".join(f"{row.manager_name} — {row.reason}" for row in result.skipped)
+    summary = (
+        f"Черновики переноса {month:02d}.{year} → {state.target_month:02d}."
+        f"{state.target_year}: менеджеров {len(result.created)}, строк {total_lines}."
+    )
+    if created_text:
+        summary += f" Созданы: {created_text}."
+    if skipped_text:
+        summary += f" Пропущены: {skipped_text}."
     audit_service.record(
         db,
         actor=user,
         action="month.transfer_drafts_created",
-        summary=(
-            f"Черновики переноса {month:02d}.{year} → {state.target_month:02d}."
-            f"{state.target_year}: менеджеров {len(result.created)}, строк {total_lines}"
-        ),
+        summary=summary,
         entity_label=f"{month:02d}.{year}",
         audience=[audit_service.user_marker(manager_id) for manager_id in manager_ids],
         payload={

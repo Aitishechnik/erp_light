@@ -441,7 +441,9 @@ def update_items(
         )
     db.commit()
     if was_approved:
-        invalidate_annual(db, plan.year, f"изменён план менеджера {plan.manager.full_name}")
+        invalidate_annual(
+            db, plan.year, f"изменён план менеджера {plan.manager.full_name}", actor=user
+        )
     return _serialize(db, _require(db, plan_id))
 
 
@@ -516,7 +518,9 @@ def approve(db: Session, user: User, plan_id: uuid.UUID) -> SalesPlanOut:
         year=plan.year,
     )
     db.commit()
-    invalidate_annual(db, plan.year, f"утверждён план менеджера {plan.manager.full_name}")
+    invalidate_annual(
+        db, plan.year, f"утверждён план менеджера {plan.manager.full_name}", actor=user
+    )
     return _serialize(db, _require(db, plan_id))
 
 

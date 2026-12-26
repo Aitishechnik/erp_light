@@ -150,7 +150,7 @@ describe('AnnualSalesPlanPage', () => {
     })
     render(<AnnualSalesPlanPage user={COMMERCIAL} />)
 
-    expect(await screen.findByTestId('annual-missing')).toHaveTextContent('Менеджер по продажам 3')
+    expect(await screen.findByTestId('annual-missing')).toHaveTextContent('Отправить нельзя')
     expect(screen.queryByRole('button', { name: 'Отправить на финальное согласование' })).toBeNull()
   })
 
@@ -168,20 +168,22 @@ describe('AnnualSalesPlanPage', () => {
     expect(screen.getByTestId('annual-items')).toBeInTheDocument()
   })
 
-  it('показывает предупреждение об изменении состава планов', async () => {
+  it('показывает статус повторного согласования', async () => {
     mockApi({
       '/annual-sales-plans': {
         body: annual({
-          status: 'approved',
-          status_title: 'Финально согласован',
+          status: 'revision',
+          status_title: 'Требует повторного согласования',
           is_stale: true,
         }),
       },
     })
     render(<AnnualSalesPlanPage user={EXECUTIVE} />)
 
-    expect(await screen.findByTestId('annual-stale')).toHaveTextContent('нужно повторное финальное')
-    expect(screen.getByRole('button', { name: 'Вернуть в работу' })).toBeInTheDocument()
+    expect(await screen.findByTestId('annual-status')).toHaveTextContent(
+      'Требует повторного согласования',
+    )
+    expect(screen.queryByTestId('annual-stale')).toBeNull()
   })
 
   it('итог по позициям складывает менеджеров, клиентов и месяцы', async () => {

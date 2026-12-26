@@ -153,7 +153,9 @@ describe('FutureProductsPage', () => {
     })
     expect(sentPayloads().some((body) => body.product_id === 'p-1')).toBe(true)
     await waitFor(() => {
-      expect(screen.getByTestId('future-notice')).toHaveTextContent('заменена на «SKU-1')
+      expect(screen.getByTestId('future-notice')).toHaveTextContent(
+        'Позиция «Сок яблочный» привязана к «SKU-1 · Сок яблочный 1 л»',
+      )
     })
   })
 

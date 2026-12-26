@@ -1125,11 +1125,12 @@ export function SalesPlansPage({ user, focus }: { user: SessionUser; focus?: str
         <header className="page-head">
           <h1>Планирование продаж</h1>
           <PageHelp>
-            Год — утверждённый план и история его изменений. Месяц — пересмотр месяца: окно с 23-го
-            числа предыдущего месяца по его последний день. Причина обязательна при снижении ниже
-            годового плана; повышение — по желанию. Позицию можно обнулить или добавить. После
-            выбора клиента предлагаются только его позиции — список настраивается кнопкой «Настроить
-            список».
+            Год — годовой план менеджера по месяцам и история его изменений. Месяц — пересмотр
+            месяца: окно с 23-го числа предыдущего месяца по его последний день. Причина обязательна
+            при снижении ниже годового плана; повышение — по желанию. Если план не утвердили
+            вручную, после окна его фиксирует автоматическое утверждение. Позицию можно обнулить
+            или добавить. После выбора клиента предлагаются только его позиции — список
+            настраивается кнопкой «Настроить список».
           </PageHelp>
           <div className="toolbar">
             <button
@@ -1175,10 +1176,11 @@ export function SalesPlansPage({ user, focus }: { user: SessionUser; focus?: str
         <h1>Планирование продаж</h1>
         <PageHelp>
           Годовой план на менеджера: клиент × товар × месяц, только количество. Утверждает
-          коммерческий директор. Утверждённый план нельзя править напрямую — создайте корректировку:
-          в ней можно менять объёмы и состав позиций. История применённых изменений — на вкладке
-          «История изменений». После выбора клиента предлагаются только его позиции — список
-          настраивается кнопкой «Настроить список».
+          сотрудник с правом утверждения плана (по умолчанию — коммерческий или исполнительный
+          директор). Утверждённый план нельзя править напрямую — создайте корректировку: в ней
+          можно менять объёмы и состав позиций, а замороженные месяцы недоступны. История
+          применённых изменений — на вкладке «История изменений». После выбора клиента предлагаются
+          только его позиции — список настраивается кнопкой «Настроить список».
         </PageHelp>
         <div className="toolbar">
           <button
@@ -1369,20 +1371,12 @@ export function SalesPlansPage({ user, focus }: { user: SessionUser; focus?: str
             ) : null}
           </div>
 
-          {plan.notes ? <p className="hint">Примечания: {plan.notes}</p> : null}
-
           {mode === 'history' ? (
             <div className="history-view" data-testid="correction-history">
               <div className="view-head">
                 <h2>История изменений плана на {year} год</h2>
                 <span className="hint">{plan.manager_name}</span>
               </div>
-
-              {appliedCorrections.some((row) => row.annual_needs_reapproval) ? (
-                <p className="hint warn" data-testid="correction-annual-reminder">
-                  Годовой план отдела нужно отправить на финальное согласование заново.
-                </p>
-              ) : null}
 
               {correction ? (
                 <div className="correction-box" data-testid="correction-box">
@@ -1391,17 +1385,8 @@ export function SalesPlansPage({ user, focus }: { user: SessionUser; focus?: str
                     <span className={`badge status-${correction.status}`}>
                       {correction.status_title}
                     </span>
-                    <span className="hint">Создал: {correction.created_by_name}</span>
                   </div>
                   <>
-                    {correction.review_reason ? (
-                      <p className="hint warn">Причина отклонения: {correction.review_reason}</p>
-                    ) : null}
-                    <p className="hint">
-                      Полная копия плана: можно менять объёмы, добавлять и удалять клиентов и
-                      товары. Замороженные месяцы недоступны.
-                    </p>
-
                     {correctionEditable ? (
                       <>
                         <div className="toolbar">
@@ -1667,10 +1652,7 @@ export function SalesPlansPage({ user, focus }: { user: SessionUser; focus?: str
               ) : correction ? null : (
                 <div className="empty-state" data-testid="correction-history-empty">
                   <strong>Изменений пока нет</strong>
-                  <span>
-                    Они появятся после утверждения корректировки. Отклонённые корректировки план не
-                    меняют — их итог приходит служебным сообщением.
-                  </span>
+                  <span>Они появятся после утверждения корректировки.</span>
                 </div>
               )}
             </div>

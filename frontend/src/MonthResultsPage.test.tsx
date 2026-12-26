@@ -308,9 +308,10 @@ describe('Итоги месяца', () => {
     expect(within(box).getByRole('button', { name: 'Сопоставить' })).toBeDisabled()
   })
 
-  it('предупреждает, если плана на год нет', async () => {
+  it('не показывает служебный баннер, если плана на год нет', async () => {
     setup({ ...RESULT, plan_approved: false })
-    expect(await screen.findByText(/нет утверждённого плана продаж/)).toBeInTheDocument()
+    await screen.findByTestId('month-state')
+    expect(screen.queryByText(/нет утверждённого плана продаж/)).toBeNull()
   })
 
   it('подсказывает загрузить выгрузку, когда строк нет', async () => {
@@ -554,7 +555,7 @@ describe('Закрытие месяца и решение', () => {
     const state = await screen.findByTestId('month-state')
     expect(state).toHaveTextContent('месяц закрыт')
     expect(screen.queryByRole('button', { name: 'Закрыть месяц' })).toBeNull()
-    expect(screen.getByText(/Снимок зафиксирован/)).toBeInTheDocument()
+    expect(screen.queryByText(/Снимок зафиксирован/)).toBeNull()
 
     await user.click(screen.getByRole('button', { name: 'Открыть заново' }))
     const form = screen.getByTestId('reopen-form')
@@ -644,9 +645,8 @@ describe('Закрытие месяца и решение', () => {
     render(<MonthResultsPage user={COMMERCIAL} />)
 
     await user.click(await screen.findByRole('button', { name: 'Создать корректировки' }))
-    const result = await screen.findByTestId('transfer-result')
-    expect(result).toHaveTextContent('Менеджер по продажам (демо) — 2 стр., 120 ед.')
-    expect(result).toHaveTextContent('уже есть открытая корректировка')
+    expect(await screen.findByText(/Черновики созданы: 1, пропущено: 1/)).toBeInTheDocument()
+    expect(screen.queryByTestId('transfer-result')).toBeNull()
 
     const call = vi
       .mocked(fetch)
@@ -657,10 +657,10 @@ describe('Закрытие месяца и решение', () => {
       )
     expect(call).toBeTruthy()
 
-    // Другой месяц — чужой результат переноса больше не показываем.
+    // Другой месяц — сообщение о переносе прошлого месяца больше не показываем.
     await user.selectOptions(screen.getByLabelText('Месяц итогов'), '11')
     await waitFor(() => {
-      expect(screen.queryByTestId('transfer-result')).toBeNull()
+      expect(screen.queryByText(/Черновики созданы/)).toBeNull()
     })
   })
 
@@ -954,7 +954,7 @@ describe('История закрытий', () => {
   it('в закрытом месяце строки очереди видны, но кнопки сопоставления недоступны', async () => {
     setupHistory(CLOSED, COMMERCIAL)
     const box = await screen.findByTestId('unmatched-box')
-    expect(box).toHaveTextContent('Месяц закрыт — сопоставлять строки уже нельзя')
+    expect(box).toHaveTextContent('Месяц закрыт — откройте его заново')
     expect(within(box).getByRole('button', { name: 'Сопоставить' })).toBeDisabled()
   })
 

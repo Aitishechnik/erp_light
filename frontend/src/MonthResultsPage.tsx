@@ -24,7 +24,6 @@ import {
   saveMonthReason,
   scopeFor,
   setMonthDecision,
-  type TransferDrafts,
   uploadImport,
 } from './api'
 import { PageHelp } from './PageHelp'
@@ -228,7 +227,6 @@ export function MonthResultsPage({ user, focus }: { user: SessionUser; focus?: s
     return targetValue(next.year, next.month)
   })
   const [decisionComment, setDecisionComment] = useState('')
-  const [transferResult, setTransferResult] = useState<TransferDrafts | null>(null)
   const [uploadOpen, setUploadOpen] = useState(false)
   const [uploadFile, setUploadFile] = useState<File | null>(null)
   const [uploadYear, setUploadYear] = useState('')
@@ -261,8 +259,6 @@ export function MonthResultsPage({ user, focus }: { user: SessionUser; focus?: s
       setUploadOpen(false)
       setEditing(null)
       setNotice(null)
-      // Результат переноса относится к прошлому месяцу — не показываем его в новом.
-      setTransferResult(null)
     },
     [year, month],
   )
@@ -575,11 +571,15 @@ export function MonthResultsPage({ user, focus }: { user: SessionUser; focus?: s
     const forMonth = month
     setBusy(true)
     setNotice(null)
-    setTransferResult(null)
     try {
       const result = await createTransferDrafts(forYear, forMonth)
       if (!isCurrentPeriod(forYear, forMonth)) return
-      setTransferResult(result)
+      setNotice(
+        result.created.length > 0
+          ? `Черновики созданы: ${result.created.length}, пропущено: ${result.skipped.length}. ` +
+              'Подробности — в служебных сообщениях.'
+          : 'Черновики не созданы. Подробности — в служебных сообщениях.',
+      )
     } catch (error) {
       if (isCurrentPeriod(forYear, forMonth)) setNotice(errorMessage(error))
     } finally {
@@ -639,9 +639,12 @@ export function MonthResultsPage({ user, focus }: { user: SessionUser; focus?: s
       <header className="page-head">
         <h1>Итоги месяца</h1>
         <PageHelp>
-          План продаж против факта из выгрузки 1С по клиенту и позиции. План — утверждённые планы
-          менеджеров; факт — продажи за месяц, возвраты идут минусом. Сравнение по количеству: в
-          плане продаж цен нет. Месяц не закроется, пока у каждого расхождения нет причины.
+          План продаж против факта из выгрузки 1С по клиенту и позиции. Годовой план — утверждённые
+          планы менеджеров; месячный — утверждённый пересмотр месяца, без пересмотра он равен
+          годовому. Факт — продажи за месяц, возвраты идут минусом. Сравнение по количеству: в плане
+          продаж цен нет. Месяц не закроется, пока у каждого расхождения нет причины. После закрытия
+          решение и причины не меняются. Если годовой план на год не утверждён, все продажи
+          считаются «вне плана».
         </PageHelp>
       </header>
 
@@ -721,15 +724,6 @@ export function MonthResultsPage({ user, focus }: { user: SessionUser; focus?: s
           <span className={`badge ${result.status === 'closed' ? 'badge-closed' : 'badge-open'}`}>
             {result.status === 'closed' ? 'месяц закрыт' : 'месяц открыт'}
           </span>
-          {result.status === 'closed' ? (
-            <span className="hint">
-              {`Снимок зафиксирован ${formatDate(result.closed_at)}, ${result.closed_by_name ?? '—'}. ${
-                result.reopen_reason
-                  ? `Месяц открывали заново — причина: «${result.reopen_reason}».`
-                  : ''
-              }`}
-            </span>
-          ) : null}
           {mayClose ? (
             result.status === 'closed' ? (
               <button type="button" className="mini" onClick={() => setReopenOpen(true)}>
@@ -960,13 +954,6 @@ export function MonthResultsPage({ user, focus }: { user: SessionUser; focus?: s
 
       {result ? (
         <>
-          {!result.plan_approved ? (
-            <p className="error" role="status">
-              На {result.year} год нет утверждённого плана продаж: сравнивать не с чем, все продажи
-              считаются «вне плана».
-            </p>
-          ) : null}
-
           <p className="month-summary" data-testid="month-summary">
             Строк: <strong>{result.lines}</strong> · с отклонением:{' '}
             <strong>{result.deviation_lines}</strong> · вне плана:{' '}
@@ -1059,31 +1046,6 @@ export function MonthResultsPage({ user, focus }: { user: SessionUser; focus?: s
               </div>
             ) : null}
 
-            {transferResult ? (
-              <p className="hint" data-testid="transfer-result">
-                {transferResult.created.length > 0
-                  ? `Созданы черновики: ${transferResult.created
-                      .map(
-                        (row) =>
-                          `${row.manager_name} — ${row.lines} стр., ${formatQuantity(row.quantity)} ед`,
-                      )
-                      .join('; ')}. `
-                  : 'Черновики не созданы. '}
-                {transferResult.skipped.length > 0
-                  ? `Пропущено: ${transferResult.skipped
-                      .map((row) => `${row.manager_name} — ${row.reason}`)
-                      .join('; ')}. `
-                  : ''}
-                Утвердить корректировки можно в «Планировании продаж».
-              </p>
-            ) : null}
-
-            {result.status === 'closed' ? (
-              <p className="hint">
-                Месяц закрыт: решение и причины не меняются. Перенос объёма оформляется
-                корректировкой плана продаж, перенос закупки — пересмотром плана закупок.
-              </p>
-            ) : null}
           </div>
 
           {result.unmatched.length > 0 ? (
@@ -1091,8 +1053,8 @@ export function MonthResultsPage({ user, focus }: { user: SessionUser; focus?: s
               <h2>Не сопоставлено с номенклатурой: {result.unmatched.length}</h2>
               <p className="hint">
                 {result.status === 'closed'
-                  ? 'Месяц закрыт — сопоставлять строки уже нельзя. Откройте месяц заново, чтобы разобрать очередь.'
-                  : 'Эти строки файла не попали в итоги. Сопоставьте их — выбор запомнится для следующих месяцев. Пока очередь не пуста, месяц нельзя закрыть.'}
+                  ? 'Месяц закрыт — откройте его заново, чтобы разобрать очередь.'
+                  : 'Пока очередь не пуста, месяц нельзя закрыть.'}
               </p>
               <div className="table-scroll">
                 <table>

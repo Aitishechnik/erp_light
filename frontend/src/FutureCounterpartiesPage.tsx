@@ -192,9 +192,7 @@ export function FutureCounterpartiesPage({ user }: { user: SessionUser }) {
       await reload()
       const roles = result.roles_added.map((key) => FUTURE_COUNTERPARTY_ROLE_TITLES[key] ?? key)
       setNotice(
-        `«${row.name}» заменён на «${result.counterparty_name}». ` +
-          `Строк плана: ${result.plan_rows}, планов: ${result.plans}` +
-          (result.other_rows ? `, прочих строк: ${result.other_rows}` : '') +
+        `Контрагент «${row.name}» привязан к «${result.counterparty_name}»` +
           (roles.length ? `. Добавлены роли: ${roles.join(', ')}` : ''),
       )
     } catch (err) {
@@ -315,11 +313,11 @@ export function FutureCounterpartiesPage({ user }: { user: SessionUser }) {
               Отмена
             </button>
           </div>
-          <p className="hint">
+          <PageHelp>
             Заменяет заглушку во всех планах и документах: название и реквизиты берутся из карточки
             1С. Совпадающие строки складываются, недостающие роли добавляются, заглушка удаляется.
             Отменить привязку нельзя.
-          </p>
+          </PageHelp>
         </div>
       ) : null}
 

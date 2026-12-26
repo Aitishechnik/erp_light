@@ -42,6 +42,15 @@ const QTY_PATTERN = /^\d+(?:[.,]\d{1,3})?$/
 const NORM_PATTERN = /^\d+(?:[.,]\d{1,4})?$/
 const PRICE_PATTERN = /^\d+(?:[.,]\d{1,2})?$/
 
+/** Короткие статусы источника; подробности (кто, когда, что именно) — в служебных сообщениях. */
+const SOURCE_STATUS_TITLES = {
+  ok: '',
+  changed: 'План продаж пересмотрен',
+  no_snapshot: 'Снимок плана продаж не сохранён',
+  revision: 'Годовой план продаж пересматривается',
+  missing: 'Годовой план продаж не согласован',
+} as const
+
 function normalize(raw: string): string {
   return raw.trim().replace(',', '.')
 }
@@ -1199,7 +1208,6 @@ export function PurchasePlanPage({ user, focus }: { user: SessionUser; focus?: s
     return sum + Number(normalize(row.priceRub) || 0) * Number(normalize(row.quantity) || 0)
   }, 0)
 
-  const changedPositions = new Set((plan?.source.changes ?? []).map((row) => row.product_id))
   const source = plan?.source
   const closedMonths = new Set(plan?.closed_months ?? [])
   const coverage = coverDrafts(drafts, plan?.positions ?? [], plan?.year ?? year, closedMonths)
@@ -1213,8 +1221,16 @@ export function PurchasePlanPage({ user, focus }: { user: SessionUser; focus?: s
             Годовой план строится из финально согласованного годового плана продаж. Позиция
             раскладывается на сырьё: закупщик указывает сырьё, страну и коэффициент — сколько сырья
             нужно на единицу продукции. Количество считается само: итог позиции × коэффициент, у
-            альтернативы свой коэффициент. Страна задаёт срок доставки, по нему считается месяц
-            заказа. Утверждает исполнительный директор.
+            альтернативы свой коэффициент. Страна задаёт срок доставки; месяц заказа — месяц
+            потребности минус срок доставки в месяцах (округление вверх, 30 дней = месяц).
+            Утверждает исполнительный директор.
+          </p>
+          <p>
+            Если план продаж пересмотрели после составления плана закупок, строка статуса покажет
+            это. Проверьте строки сырья и, если план ещё не утверждён, примите изменения к сведению.
+            Утверждённый план сначала нужно вернуть в работу: исполнительный директор возвращает
+            его сам или по запросу директора по закупкам. После этого можно отправлять план на
+            согласование заново.
           </p>
           {view === 'consumption' ? (
             <p>
@@ -1353,20 +1369,8 @@ export function PurchasePlanPage({ user, focus }: { user: SessionUser; focus?: s
                   {source.state === 'changed' || source.state === 'no_snapshot' ? (
                     <div className="source-alert" data-testid="source-alert">
                       <div className="source-alert-head">
-                        <strong>{source.title}</strong>
-                        <span className="hint">
-                          снимок: {formatDate(source.snapshot_at)} · годовой план:{' '}
-                          {source.annual_status_title ?? '—'}
-                        </span>
+                        <strong>{SOURCE_STATUS_TITLES[source.state]}</strong>
                       </div>
-                      <p className="hint">
-                        Затронуто позиций: {changedPositions.size}.{' '}
-                        {plan.status === 'approved'
-                          ? isExecutive
-                            ? 'План утверждён: верните его в работу, чтобы директор по закупкам поправил строки сырья.'
-                            : 'План утверждён: запросите пересмотр, чтобы вернуть его в работу и поправить строки сырья.'
-                          : 'Проверьте строки сырья и примите изменения к сведению — после этого план можно отправлять на согласование.'}
-                      </p>
                       <div className="toolbar">
                         {canRequestRevision ? (
                           <button
@@ -1409,31 +1413,13 @@ export function PurchasePlanPage({ user, focus }: { user: SessionUser; focus?: s
                       </div>
                       {showChanges ? <ChangesTable changes={source.changes} onGo={goTo} /> : null}
                     </div>
-                  ) : (
+                  ) : source.state !== 'ok' ? (
                     <div className="source-info" data-testid="source-info">
-                      <strong>{source.title}</strong>
-                      <span className="hint">
-                        {source.state === 'ok'
-                          ? `снимок от ${formatDate(source.snapshot_at)}`
-                          : `годовой план: ${source.annual_status_title ?? 'не согласован'}`}
-                      </span>
+                      <strong>{SOURCE_STATUS_TITLES[source.state]}</strong>
                     </div>
-                  )}
+                  ) : null}
                   <HistoryBlock events={source.history} />
                 </>
-              ) : null}
-
-              {source?.revision_requested_at ? (
-                <p className="hint warn" data-testid="revision-requested">
-                  {isExecutive
-                    ? `Директор по закупкам просит пересмотреть план (${
-                        source.revision_requested_by_name ?? '—'
-                      }, ${formatDate(source.revision_requested_at)}). Верните план в работу, чтобы он
-                  его поправил.`
-                    : `Запрос на пересмотр отправлен исполнительному директору (${formatDate(
-                        source.revision_requested_at,
-                      )}).`}
-                </p>
               ) : null}
 
               <div className="toolbar">

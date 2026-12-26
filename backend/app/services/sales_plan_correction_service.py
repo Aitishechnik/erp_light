@@ -571,6 +571,7 @@ def approve(db: Session, user: User, correction_id: uuid.UUID) -> SalesPlanCorre
         db,
         plan.year,
         f"корректировка плана менеджера {plan.manager.full_name}",
+        actor=user,
     )
     return _serialize(db, _require_correction(db, correction_id))
 

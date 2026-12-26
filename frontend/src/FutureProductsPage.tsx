@@ -169,10 +169,7 @@ export function FutureProductsPage({ user }: { user: SessionUser }) {
       setTargetId('')
       await reload()
       setNotice(
-        `«${row.name}» заменена на «${result.product_code} · ${result.product_name}» ` +
-          `(единица: ${result.product_unit}). ` +
-          `Строк плана: ${result.plan_rows}, планов: ${result.plans}` +
-          (result.other_rows ? `, прочих строк: ${result.other_rows}` : ''),
+        `Позиция «${row.name}» привязана к «${result.product_code} · ${result.product_name}»`,
       )
     } catch (err) {
       setError(errorMessage(err))
@@ -286,11 +283,11 @@ export function FutureProductsPage({ user }: { user: SessionUser }) {
               Отмена
             </button>
           </div>
-          <p className="hint">
+          <PageHelp>
             Заменяет позицию во всех планах и корректировках: название, код и единица берутся из
             карточки 1С. Строки «тот же клиент и месяц» складываются, старое название удаляется.
             Отменить привязку нельзя.
-          </p>
+          </PageHelp>
         </div>
       ) : null}
 

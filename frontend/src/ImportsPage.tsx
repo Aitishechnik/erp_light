@@ -83,8 +83,9 @@ export function ImportsPage({ user }: { user?: SessionUser }) {
       <header className="page-head">
         <h1>Загрузка данных</h1>
         <PageHelp>
-          Файлы выгрузок из 1С в формате .xlsx. Номенклатура опознаётся по коду 1С, контрагенты — по
-          наименованию, поэтому повторная загрузка не создаёт дублей, а обновляет найденные записи.
+          Файлы выгрузок из 1С в формате .xlsx. Повторная загрузка не создаёт дублей: номенклатура
+          опознаётся по коду 1С, контрагенты — по наименованию, импортные поступления — по номеру,
+          продажи заменяют месяц целиком. Подробности — в «Как читается файл» у каждого типа.
         </PageHelp>
       </header>
 
@@ -183,7 +184,10 @@ export function ImportsPage({ user }: { user?: SessionUser }) {
                 {row.message ? (
                   <tr className="journal-note">
                     <td colSpan={8} className="hint">
-                      {row.message}
+                      <details>
+                        <summary>Подробности загрузки</summary>
+                        <div>{row.message}</div>
+                      </details>
                     </td>
                   </tr>
                 ) : null}
