@@ -269,11 +269,7 @@ type CategoryResult = { totals: CategoryTotals; rateScaled6: bigint; exceeded: b
  * Как `_category` в cost.py: курс считается по точным суммам платежей,
  * а в поля интерфейса суммы отдаются уже округлёнными до копейки.
  */
-function categoryTotals(
-  totalCents: bigint,
-  raw: RawCategory,
-  cbrRate: Fraction,
-): CategoryResult {
+function categoryTotals(totalCents: bigint, raw: RawCategory, cbrRate: Fraction): CategoryResult {
   const total = amountFromCents(totalCents)
   const remaining = positiveOrZero(subtract(total, raw.paidCurrency))
   const exactRate =

@@ -228,7 +228,8 @@ describe('Итоги месяца', () => {
         calls.push(`${method} ${url}`)
         if (method === 'PUT' && url.includes('/month-results/2026/10/reasons')) return saved.promise
         if (url.includes('/api/v1/month-results?year=2026&month=10')) return jsonResponse(RESULT)
-        if (url.includes('/api/v1/month-results?year=2026&month=11')) return jsonResponse(nextResult)
+        if (url.includes('/api/v1/month-results?year=2026&month=11'))
+          return jsonResponse(nextResult)
         if (url.includes('/api/v1/products')) return jsonResponse(PRODUCTS)
         return jsonResponse({ detail: `нет мока для ${method} ${url}` }, 404)
       }),
@@ -929,7 +930,8 @@ describe('История закрытий', () => {
           return jsonResponse([{ ...firstHistory, closed_by_name: 'Ноябрьская история' }])
         }
         if (url.includes('/api/v1/month-results?year=2026&month=10')) return jsonResponse(CLOSED)
-        if (url.includes('/api/v1/month-results?year=2026&month=11')) return jsonResponse(nextClosed)
+        if (url.includes('/api/v1/month-results?year=2026&month=11'))
+          return jsonResponse(nextClosed)
         if (url.includes('/api/v1/products')) return jsonResponse(PRODUCTS)
         return jsonResponse({ detail: `нет мока для ${url}` }, 404)
       }),

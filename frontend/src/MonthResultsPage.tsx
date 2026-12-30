@@ -1045,7 +1045,6 @@ export function MonthResultsPage({ user, focus }: { user: SessionUser; focus?: s
                 </span>
               </div>
             ) : null}
-
           </div>
 
           {result.unmatched.length > 0 ? (

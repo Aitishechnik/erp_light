@@ -25,11 +25,7 @@ import {
   updateBatch,
   uploadBatchItems,
 } from './api'
-import {
-  calculateCustomsTotals,
-  calculateLiveCost,
-  type LiveCost,
-} from './receiptCost'
+import { calculateCustomsTotals, calculateLiveCost, type LiveCost } from './receiptCost'
 
 /** Позиции из файла «Партия» грузят те же роли, что правят поступления. */
 
